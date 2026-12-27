@@ -47,12 +47,14 @@ class LocalLLM:
         if device is None:
             device = "cuda" if torch.cuda.is_available() else "cpu"
         dtype = torch.float16 if device == "cuda" else torch.float32
+        # Одна GPU (Kaggle T4): без device_map='auto'.
+        device_arg = 0 if device == "cuda" else -1
         self._pipeline = pipeline(
             "text-generation",
             model=self.model_name,
             revision=self.revision,
             torch_dtype=dtype,
-            device_map="auto" if device == "cuda" else None,
+            device=device_arg,
         )
 
     def generate(self, prompts: list[str]) -> list[str]:

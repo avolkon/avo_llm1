@@ -5,12 +5,16 @@ from __future__ import annotations
 import ast
 import json
 import os
+import shutil
 import time
 from pathlib import Path
 
 import nbformat
 import pytest
 from nbclient import NotebookClient
+
+from avo_llm1.config import COMPETITION
+from avo_llm1.data import REQUIRED_FILES
 
 NOTEBOOK = Path(__file__).resolve().parents[1] / "notebooks" / "avo_llm1.ipynb"
 SYNTHETIC = Path(__file__).resolve().parent / "fixtures" / "synthetic"
@@ -33,6 +37,18 @@ def _python_for_ast(source: str) -> str:
     return "\n".join(lines)
 
 
+def _kaggle_input_tree(tmp_path: Path) -> Path:
+    base = tmp_path / "kaggle" / "input"
+    canonical = base / COMPETITION
+    canonical.mkdir(parents=True)
+    for name in REQUIRED_FILES:
+        shutil.copy(SYNTHETIC / name, canonical / name)
+    alt = base / "competitions" / COMPETITION
+    alt.parent.mkdir(parents=True, exist_ok=True)
+    alt.symlink_to(canonical, target_is_directory=True)
+    return base
+
+
 def test_notebook_code_cells_parseable():
     """Все кодовые ячейки ноутбука разбираются через ast."""
     nb = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
@@ -51,18 +67,23 @@ def test_notebook_code_cells_parseable():
 
 
 def test_notebook_executes_fast_mode(tmp_path: Path):
-    """Полный прогон ноутбука на CPU с синтетическими данными."""
+    """FAST_MODE + два пути Kaggle input (симлинк)."""
     if not NOTEBOOK.is_file():
         pytest.skip("ноутбук не собран")
 
     work = tmp_path / "work"
-    prev = {
-        k: os.environ.get(k)
-        for k in ("AVO_LLM1_FAST", "AVO_LLM1_DATA", "AVO_LLM1_WORK")
-    }
+    kaggle_root = _kaggle_input_tree(tmp_path)
+    env_keys = (
+        "AVO_LLM1_FAST",
+        "AVO_LLM1_DATA",
+        "AVO_LLM1_WORK",
+        "KAGGLE_INPUT_DIR",
+    )
+    prev = {k: os.environ.get(k) for k in env_keys}
     os.environ["AVO_LLM1_FAST"] = "1"
-    os.environ["AVO_LLM1_DATA"] = str(SYNTHETIC)
+    os.environ.pop("AVO_LLM1_DATA", None)
     os.environ["AVO_LLM1_WORK"] = str(work)
+    os.environ["KAGGLE_INPUT_DIR"] = str(kaggle_root)
 
     nb = nbformat.read(NOTEBOOK, as_version=4)
     started = time.perf_counter()

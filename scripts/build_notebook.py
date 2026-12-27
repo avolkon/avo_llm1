@@ -176,11 +176,10 @@ print("fast_mode", FAST_MODE, "work_dir", WORK_DIR)
         code(
             "§3.1: load_data",
             """DATA_DIR = None
-fast_data = os.environ.get("AVO_LLM1_DATA", "").strip()
 if FAST_MODE:
-    if not fast_data:
-        raise RuntimeError("FAST_MODE: задайте AVO_LLM1_DATA")
-    DATA_DIR = Path(fast_data)
+    fast_data = os.environ.get("AVO_LLM1_DATA", "").strip()
+    if fast_data:
+        DATA_DIR = Path(fast_data)
 bundle = load_data(
     data_dir=DATA_DIR,
     allow_download=not FAST_MODE,

@@ -8,11 +8,14 @@
 скачивает их через Kaggle API.
 """
 
+import os
 from pathlib import Path
 
 SEED = 42
 COMPETITION = "mephi-llm-ner-product-attributes"
-KAGGLE_INPUT_DIR = Path("/kaggle/input")
+KAGGLE_INPUT_DIR = Path(
+    os.environ.get("KAGGLE_INPUT_DIR", "/kaggle/input"),
+)
 
 # МЕСТО ДЛЯ ТОКЕНА KAGGLE (запасная загрузка через Kaggle API).
 # Токен будет предоставлен позднее. Не записывать значение токена в код:

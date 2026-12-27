@@ -32,6 +32,8 @@ REQUIRED_FILES = (
 TRAIN_ROWS = 12_000
 TEST_ROWS = 400
 
+LAST_KAGGLE_DATA_DISCOVERY: dict[str, object] = {}
+
 
 @dataclass(frozen=True)
 class DataBundle:
@@ -53,7 +55,44 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _directory_has_required_files(directory: Path) -> bool:
+    return directory.is_dir() and all(
+        (directory / name).is_file() for name in REQUIRED_FILES
+    )
+
+
+def _kaggle_candidate_rank(path: Path) -> tuple[int, str]:
+    """Меньше — выше приоритет при детерминированном выборе."""
+    if path.name == COMPETITION:
+        if path.parent == KAGGLE_INPUT_DIR:
+            tier = 0
+        elif (
+            path.parent.name == "competitions"
+            and path.parent.parent == KAGGLE_INPUT_DIR
+        ):
+            tier = 1
+        else:
+            tier = 2
+    elif COMPETITION in str(path):
+        tier = 3
+    else:
+        tier = 4
+    return tier, str(path)
+
+
+def _dedupe_paths_by_realpath(paths: list[Path]) -> list[Path]:
+    unique: dict[str, Path] = {}
+    for path in paths:
+        key = os.path.realpath(path)
+        if key not in unique:
+            unique[key] = path
+    return list(unique.values())
+
+
 def _find_kaggle_data_dir() -> Path | None:
+    """Ищет данные под Kaggle input; дубликаты (симлинки) — не ошибка."""
+    global LAST_KAGGLE_DATA_DISCOVERY
+
     candidates: list[Path] = [
         KAGGLE_INPUT_DIR / COMPETITION,
         KAGGLE_INPUT_DIR / "competitions" / COMPETITION,
@@ -63,24 +102,32 @@ def _find_kaggle_data_dir() -> Path | None:
             if set(REQUIRED_FILES).issubset(set(files)):
                 candidates.append(Path(root))
 
-    matched = [p for p in candidates if p.is_dir() and all(
-        (p / name).is_file() for name in REQUIRED_FILES
-    )]
+    matched = [p for p in candidates if _directory_has_required_files(p)]
+    raw_paths = [str(p) for p in matched]
     if not matched:
+        LAST_KAGGLE_DATA_DISCOVERY = {
+            "candidates_raw": raw_paths,
+            "candidates_unique": [],
+            "chosen": None,
+        }
+        print("kaggle_data_candidates_raw:", raw_paths)
+        print("kaggle_data_candidates_unique:", [])
+        print("kaggle_data_chosen:", None)
         return None
 
-    preferred = [p for p in matched if COMPETITION in str(p)]
-    if len(preferred) == 1:
-        return preferred[0]
-    if len(preferred) > 1:
-        raise FileNotFoundError(
-            "найдено несколько каталогов с данными соревнования"
-        )
-    if len(matched) == 1:
-        return matched[0]
-    raise FileNotFoundError(
-        "найдено несколько каталогов с файлами train/test/vocabs"
-    )
+    unique = _dedupe_paths_by_realpath(matched)
+    unique.sort(key=_kaggle_candidate_rank)
+    unique_paths = [str(p) for p in unique]
+    chosen = unique[0]
+    LAST_KAGGLE_DATA_DISCOVERY = {
+        "candidates_raw": raw_paths,
+        "candidates_unique": unique_paths,
+        "chosen": str(chosen),
+    }
+    print("kaggle_data_candidates_raw:", raw_paths)
+    print("kaggle_data_candidates_unique:", unique_paths)
+    print("kaggle_data_chosen:", str(chosen))
+    return chosen
 
 
 def _download_via_kaggle_api(target: Path) -> None:
