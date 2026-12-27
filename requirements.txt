@@ -1,0 +1,20 @@
+# Черновик зависимостей.
+# Точные версии зафиксировать после первого успешного запуска на Kaggle.
+pandas
+numpy
+matplotlib
+scikit-learn
+torch
+transformers
+accelerate
+pillow
+requests
+kaggle
+
+# Разработка и проверка
+pytest
+flake8
+jupyter
+ipykernel
+papermill
+nbclient
