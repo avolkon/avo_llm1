@@ -1,5 +1,82 @@
-"""Анализ ошибок по каждому слоту.
+"""Анализ ошибок по каждому слоту."""
 
-Модуль будет собирать пропущенные и лишние значения для каждого
-слота и подбирать примеры для разбора причин ошибок.
-"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import pandas as pd
+
+from avo_llm1.evaluation import per_slot_f1
+
+Labels = dict[str, dict[str, list[str]]]
+
+
+@dataclass
+class ErrorExample:
+    """Пример ошибки для разбора."""
+
+    card_id: str
+    title: str
+    missed: list[str]
+    extra: list[str]
+    reason: str
+
+
+def analyze_errors(
+    cards: pd.DataFrame,
+    reference: Labels,
+    prediction: Labels,
+    max_examples: int = 3,
+) -> dict[str, dict]:
+    """Возвращает метрики и примеры ошибок по каждому из 11 слотов."""
+    slot_scores, _ = per_slot_f1(reference, prediction)
+    card_index = cards.set_index(cards["id"].astype(str))
+
+    report: dict[str, dict] = {}
+    for scores in slot_scores:
+        slot = scores.slot
+        examples: list[ErrorExample] = []
+        if scores.fp == 0 and scores.fn == 0:
+            report[slot] = {
+                "metrics": scores,
+                "examples": [],
+                "note": "ошибок нет",
+            }
+            continue
+
+        for card_id in sorted(reference.keys()):
+            ref_set = set(reference.get(card_id, {}).get(slot, []))
+            pred_set = set(prediction.get(card_id, {}).get(slot, []))
+            missed = sorted(ref_set - pred_set)
+            extra = sorted(pred_set - ref_set)
+            if not missed and not extra:
+                continue
+            title = ""
+            if card_id in card_index.index:
+                title = str(card_index.loc[card_id]["title"])
+            reason = _guess_reason(missed, extra, card_index.loc[card_id]
+                                   if card_id in card_index.index else None)
+            examples.append(
+                ErrorExample(card_id, title, missed, extra, reason)
+            )
+            if len(examples) >= max_examples:
+                break
+
+        report[slot] = {"metrics": scores, "examples": examples, "note": ""}
+    return report
+
+
+def _guess_reason(
+    missed: list[str],
+    extra: list[str],
+    row: pd.Series | None,
+) -> str:
+    if row is not None and str(row.get("photo_url", "")).strip() and missed:
+        return "возможно атрибут на фото (не проверено по изображению)"
+    if missed and extra:
+        return "неоднозначная формулировка или ошибка словаря (не установлено)"
+    if missed:
+        return "пропуск извлечения или редкое значение"
+    if extra:
+        return "лишнее срабатывание эвристики/модели"
+    return "причина не установлена"
