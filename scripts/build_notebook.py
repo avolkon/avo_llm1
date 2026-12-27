@@ -156,6 +156,33 @@ pd.DataFrame([s.__dict__ for s in labeling_stats])
             "заменён газетиром (проектное решение до прогона на Kaggle)."
         ),
         code(
+            "§6.1: ограничения разметки",
+            """label_df = pd.DataFrame([s.__dict__ for s in labeling_stats])
+label_df
+""",
+        ),
+        note_after(
+            "По покрытию и времени видно, что regex узкий, газетир быстрый, "
+            "LLM дороже; прокси-оценка разметки — отдельный шаг ниже."
+        ),
+        code(
+            "§7.1: прокси mean per-slot F1",
+            """proxy_ref = build_proxy_reference(
+    label_gazetteer(dev, bundle.vocabs),
+    label_regex(dev, bundle.vocabs),
+)
+pred = label_sets['combined'] if 'combined' in label_sets else label_sets['gazetteer']
+subset = {k: pred[k] for k in proxy_ref if k in pred}
+rows, mean_proxy = per_slot_f1(proxy_ref, subset)
+pd.DataFrame([r.__dict__ for r in rows]), mean_proxy
+""",
+        ),
+        note_after(
+            "Локальная метрика — прокси: эталон = газетир ∪ regex на dev, "
+            "не путать с лидербордом Kaggle."
+        ),
+        md("## §8. Baseline и сабмит"),
+        code(
             "§8.1: baseline-сабмит",
             """baseline = GazetteerExtractor()
 base_labels = baseline.predict(bundle.test, bundle.vocabs).labels
