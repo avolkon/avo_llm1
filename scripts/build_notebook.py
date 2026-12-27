@@ -18,9 +18,11 @@ MODULES_ORDER = [
     "vocab.py",
     "data.py",
     "eda.py",
+    "prompts.py",
     "labeling.py",
     "llm.py",
     "extractors.py",
+    "timing.py",
     "errors.py",
     "submission.py",
     "pipeline.py",
@@ -282,6 +284,10 @@ base_sub.head()
     expect_full_size=not FAST_MODE,
     dev_size=dev_n,
     holdout_size=hold_n,
+    label_sets=label_sets,
+    labeling_stats=labeling_stats,
+    shared_llm=llm,
+    fit_sample_rows=mark_n,
 )
 result.dev_scores, result.chosen_extractor, result.holdout_mean_f1
 """,

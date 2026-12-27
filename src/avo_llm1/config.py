@@ -1,12 +1,4 @@
-"""Единая конфигурация проекта.
-
-Здесь будут заданы seed, пути к данным, контрольные суммы файлов,
-идентификаторы и ревизии моделей, а также настройки генерации.
-
-Основной запуск ноутбука выполняется на Kaggle: данные соревнования
-подключены в /kaggle/input/... Если данные не подключены, запасной путь
-скачивает их через Kaggle API.
-"""
+"""Единая конфигурация проекта."""
 
 import os
 from pathlib import Path
@@ -17,17 +9,22 @@ KAGGLE_INPUT_DIR = Path(
     os.environ.get("KAGGLE_INPUT_DIR", "/kaggle/input"),
 )
 
-# МЕСТО ДЛЯ ТОКЕНА KAGGLE (запасная загрузка через Kaggle API).
-# Токен будет предоставлен позднее. Не записывать значение токена в код:
-# читать его из переменной окружения или секретов Kaggle/Colab.
 KAGGLE_API_TOKEN_PLACEHOLDER = ""
 KAGGLE_TOKEN_ENV = "KAGGLE_API_TOKEN"
 
-# Имя файла -> SHA-256. Заполнить после первого получения данных.
 DATA_MANIFEST: dict[str, str] = {}
 
 LLM_MODEL = "Qwen/Qwen2.5-1.5B-Instruct"
 LLM_REVISION = "main"
+
+# Проектные лимиты скорости (согласованы с техдизайном §3.3, §4.6).
+LABELING_FIT_SAMPLE_ROWS = 2000
+LABELING_LLM_MAX_CARDS = 400
+LABELING_MAX_NEW_TOKENS = 128
+EXTRACT_MAX_NEW_TOKENS = 192
+LLM_BATCH_SIZE = 8
+VOCAB_PROMPT_TOP_N = 40
+LLM_PROGRESS_EVERY = 50
 
 SLOTS = (
     "colors",

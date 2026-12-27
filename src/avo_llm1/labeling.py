@@ -9,7 +9,8 @@ from dataclasses import dataclass
 
 import pandas as pd
 
-from avo_llm1.config import SLOTS
+from avo_llm1.config import LABELING_LLM_MAX_CARDS, SLOTS
+from avo_llm1.prompts import labeling_vocab_hint, vocab_ranks_from_train
 from avo_llm1.vocab import Vocabs, normalize_prediction
 
 Labels = dict[str, dict[str, list[str]]]
@@ -83,24 +84,27 @@ def label_llm(
     llm,
     vocabs: Vocabs,
     max_cards: int | None = None,
+    vocab_ranks: dict[str, list[str]] | None = None,
 ) -> Labels:
     """Промптинг LLM; при сбое JSON используется газетир для карточки."""
-    subset = cards if max_cards is None else cards.head(max_cards)
+    limit = LABELING_LLM_MAX_CARDS if max_cards is None else max_cards
+    subset = cards.head(min(limit, len(cards)))
+    ranks = vocab_ranks or vocab_ranks_from_train(cards, vocabs)
+    hint = labeling_vocab_hint(vocabs, ranks, top_n=20)
     prompts = []
     ids: list[str] = []
     for _, row in subset.iterrows():
         ids.append(str(row["id"]))
-        slot_hint = {s: vocabs.get(s, [])[:20] for s in SLOTS}
         prompts.append(
             "Извлеки атрибуты товара. Верни JSON со всеми слотами.\n"
             "Слоты и примеры значений: "
-            f"{json.dumps(slot_hint, ensure_ascii=False)}\n"
+            f"{json.dumps(hint, ensure_ascii=False)}\n"
             f"Название: {row['title']}\nОписание: {row['description']}\n"
         )
 
     if hasattr(llm, "set_card_ids"):
         llm.set_card_ids(ids)
-    responses = llm.generate(prompts)
+    responses = llm.generate(prompts, purpose="labeling")
     fallback = label_gazetteer(subset, vocabs)
     result: Labels = {}
     for card_id, raw_text in zip(ids, responses):
@@ -179,35 +183,34 @@ def compare_labeling_methods(
 
     t0 = time.perf_counter()
     outputs["regex"] = label_regex(cards, vocabs)
-    stats.append(
-        summarize_labels(outputs["regex"], "regex", time.perf_counter() - t0)
-    )
+    elapsed = time.perf_counter() - t0
+    print(f"stage labeling_regex: {elapsed:.1f}s", flush=True)
+    stats.append(summarize_labels(outputs["regex"], "regex", elapsed))
 
     t0 = time.perf_counter()
     outputs["gazetteer"] = label_gazetteer(cards, vocabs)
+    elapsed = time.perf_counter() - t0
+    print(f"stage labeling_gazetteer: {elapsed:.1f}s", flush=True)
     stats.append(
-        summarize_labels(
-            outputs["gazetteer"], "gazetteer", time.perf_counter() - t0
-        )
+        summarize_labels(outputs["gazetteer"], "gazetteer", elapsed)
     )
 
     if llm is not None:
         t0 = time.perf_counter()
-        outputs["llm"] = label_llm(
-            cards, llm, vocabs, max_cards=min(600, len(cards)))
-        stats.append(
-            summarize_labels(outputs["llm"], "llm", time.perf_counter() - t0)
-        )
+        outputs["llm"] = label_llm(cards, llm, vocabs)
+        elapsed = time.perf_counter() - t0
+        print(f"stage labeling_llm: {elapsed:.1f}s", flush=True)
+        stats.append(summarize_labels(outputs["llm"], "llm", elapsed))
         t0 = time.perf_counter()
         outputs["combined"] = combine_labels(
             [outputs["regex"], outputs["gazetteer"], outputs["llm"]],
             vocabs,
             strategy="union",
         )
+        elapsed = time.perf_counter() - t0
+        print(f"stage labeling_combined: {elapsed:.1f}s", flush=True)
         stats.append(
-            summarize_labels(
-                outputs["combined"], "combined", time.perf_counter() - t0
-            )
+            summarize_labels(outputs["combined"], "combined", elapsed)
         )
 
     return outputs, stats

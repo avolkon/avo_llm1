@@ -15,6 +15,11 @@ from sklearn.multiclass import OneVsRestClassifier
 
 from avo_llm1.config import SLOTS
 from avo_llm1.labeling import label_gazetteer
+from avo_llm1.prompts import (
+    EXTRACT_SLOT_GROUPS,
+    compact_vocab_slice,
+    vocab_ranks_from_train,
+)
 from avo_llm1.vocab import Vocabs, normalize_prediction
 
 Labels = dict[str, dict[str, list[str]]]
@@ -58,56 +63,76 @@ class GazetteerExtractor(BaseExtractor):
 
 
 class LLMExtractor(BaseExtractor):
-    """Извлечение атрибутов промптингом LLM."""
+    """Извлечение атрибутов промптингом LLM по группам слотов."""
 
-    def __init__(self, llm, prompt_style: int = 1) -> None:
+    def __init__(
+        self,
+        llm,
+        prompt_style: int = 1,
+        vocab_ranks: dict[str, list[str]] | None = None,
+    ) -> None:
         self.llm = llm
         self.prompt_style = prompt_style
+        self.vocab_ranks = vocab_ranks
         self.name = f"llm_prompt_{prompt_style}"
 
-    def _build_prompt(self, row: pd.Series, vocabs: Vocabs) -> str:
-        allowed = {s: vocabs.get(s, []) for s in SLOTS}
+    def _build_group_prompt(
+        self,
+        row: pd.Series,
+        slots: tuple[str, ...],
+        compact: dict[str, list[str]],
+    ) -> str:
         if self.prompt_style == 1:
-            return (
-                "Верни JSON со слотами; значения только из словаря.\n"
-                f"Словарь: {json.dumps(allowed, ensure_ascii=False)}\n"
-                f"title: {row['title']}\ndescription: {row['description']}\n"
+            header = (
+                "Верни JSON только для слотов "
+                f"{list(slots)}; значения из списка.\n"
             )
-        examples = (
-            "Пример: {'colors':['черный'], 'materials':['хлопок'], "
-            "'length':[], 'size':[], 'category':[], 'pattern':[], "
-            "'occasion':[], 'season':[], 'brand':[], 'heel':[], 'fit':[]}\n"
-        )
+        else:
+            header = (
+                "Пример: {'colors':['черный']}. Пустой слот = [].\n"
+                f"Слоты: {list(slots)}.\n"
+            )
         return (
-            f"{examples}Правила: пустой слот = []. Только значения словаря.\n"
-            f"Словарь: {json.dumps(allowed, ensure_ascii=False)}\n"
+            f"{header}"
+            f"Словарь: {json.dumps(compact, ensure_ascii=False)}\n"
             f"title: {row['title']}\ndescription: {row['description']}\n"
         )
 
     def predict(self, cards: pd.DataFrame, vocabs: Vocabs) -> ExtractorResult:
         t0 = time.perf_counter()
-        prompts = [self._build_prompt(row, vocabs)
-                   for _, row in cards.iterrows()]
+        ranks = self.vocab_ranks or vocab_ranks_from_train(cards, vocabs)
         card_ids = [str(row["id"]) for _, row in cards.iterrows()]
-        if hasattr(self.llm, "set_card_ids"):
-            self.llm.set_card_ids(card_ids)
-        responses = self.llm.generate(prompts)
+        labels: Labels = {cid: {s: [] for s in SLOTS} for cid in card_ids}
         fallback = label_gazetteer(cards, vocabs)
-        labels: Labels = {}
-        for (idx, row), raw in zip(cards.iterrows(), responses):
-            card_id = str(row["id"])
-            try:
-                start = raw.find("{")
-                end = raw.rfind("}")
-                payload = json.loads(raw[start:end + 1])
-                slots = {s: [] for s in SLOTS}
-                for slot in SLOTS:
-                    vals = payload.get(slot, [])
-                    if isinstance(vals, list):
-                        slots[slot] = [str(v) for v in vals]
-                labels[card_id] = normalize_prediction(slots, vocabs)
-            except (json.JSONDecodeError, ValueError):
-                labels[card_id] = fallback[card_id]
+
+        for _group_name, slot_tuple in EXTRACT_SLOT_GROUPS:
+            compact = compact_vocab_slice(vocabs, ranks, slot_tuple)
+            prompts = [
+                self._build_group_prompt(row, slot_tuple, compact)
+                for _, row in cards.iterrows()
+            ]
+            if hasattr(self.llm, "set_card_ids"):
+                self.llm.set_card_ids(card_ids)
+            responses = self.llm.generate(prompts, purpose="extract")
+            for card_id, raw in zip(card_ids, responses):
+                try:
+                    start = raw.find("{")
+                    end = raw.rfind("}")
+                    payload = json.loads(raw[start:end + 1])
+                    for slot in slot_tuple:
+                        vals = payload.get(slot, [])
+                        if isinstance(vals, list):
+                            labels[card_id][slot] = [
+                                str(v) for v in vals
+                            ]
+                except (json.JSONDecodeError, ValueError):
+                    for slot in slot_tuple:
+                        labels[card_id][slot] = fallback[card_id].get(
+                            slot, []
+                        )
+
+        for card_id in labels:
+            labels[card_id] = normalize_prediction(labels[card_id], vocabs)
         return ExtractorResult(labels, time.perf_counter() - t0)
 
 
@@ -129,8 +154,9 @@ class TfidfLogRegExtractor(BaseExtractor):
         vocabs: Vocabs,
     ) -> None:
         texts = (
-            fit_cards["title"].astype(str) + " " +
-            fit_cards["description"].astype(str)
+            fit_cards["title"].astype(str)
+            + " "
+            + fit_cards["description"].astype(str)
         ).tolist()
         self.vectorizer = TfidfVectorizer(
             analyzer="char_wb", ngram_range=(3, 5), min_df=1
@@ -158,7 +184,9 @@ class TfidfLogRegExtractor(BaseExtractor):
         if self.vectorizer is None:
             raise RuntimeError("классификатор не обучен: вызовите fit")
         texts = (
-            cards["title"].astype(str) + " " + cards["description"].astype(str)
+            cards["title"].astype(str)
+            + " "
+            + cards["description"].astype(str)
         ).tolist()
         matrix = self.vectorizer.transform(texts)
         labels: Labels = {}
@@ -203,14 +231,20 @@ class HybridExtractor(BaseExtractor):
         fit_labels: Labels,
         vocabs: Vocabs,
     ) -> None:
+        seen: set[str] = set()
         for extractor in self.per_slot.values():
+            if extractor.name in seen:
+                continue
+            seen.add(extractor.name)
             extractor.fit(fit_cards, fit_labels, vocabs)
 
     def predict(self, cards: pd.DataFrame, vocabs: Vocabs) -> ExtractorResult:
         t0 = time.perf_counter()
         cache: dict[str, ExtractorResult] = {}
-        labels: Labels = {str(row["id"]): {s: [] for s in SLOTS}
-                          for _, row in cards.iterrows()}
+        labels: Labels = {
+            str(row["id"]): {s: [] for s in SLOTS}
+            for _, row in cards.iterrows()
+        }
         for slot, extractor in self.per_slot.items():
             if extractor.name not in cache:
                 cache[extractor.name] = extractor.predict(cards, vocabs)
