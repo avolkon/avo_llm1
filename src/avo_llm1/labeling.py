@@ -214,3 +214,23 @@ def compare_labeling_methods(
         )
 
     return outputs, stats
+
+
+def score_labeling_methods(
+    reference: Labels,
+    method_labels: dict[str, Labels],
+    *,
+    skip_methods: tuple[str, ...] = ("llm",),
+) -> list[dict]:
+    """Сравнивает способы разметки с эталоном на тех же id."""
+    from avo_llm1.evaluation import per_slot_f1
+
+    rows: list[dict] = []
+    ref_ids = set(reference)
+    for name, preds in method_labels.items():
+        if name in skip_methods:
+            continue
+        subset = {k: preds[k] for k in ref_ids if k in preds}
+        _, mean_f1 = per_slot_f1(reference, subset)
+        rows.append({"method": name, "mean_proxy_f1": mean_f1})
+    return rows

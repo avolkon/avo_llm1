@@ -3,12 +3,24 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import pandas as pd
 
-from avo_llm1.config import LABELING_FIT_SAMPLE_ROWS, SEED, SLOTS
+from avo_llm1.config import (
+    CLASSIFIER_GRID_C,
+    CLASSIFIER_GRID_THRESHOLD,
+    DEV_SIZE,
+    DEV_SIZE_FAST,
+    HOLDOUT_SIZE,
+    HOLDOUT_SIZE_FAST,
+    LABELING_FIT_SAMPLE_ROWS,
+    EXTRACT_MAX_NEW_TOKENS,
+    SEED,
+    SLOTS,
+)
 from avo_llm1.data import load_data, make_splits
 from avo_llm1.errors import analyze_errors
 from avo_llm1.evaluation import per_slot_f1
@@ -22,11 +34,10 @@ from avo_llm1.extractors import (
 from avo_llm1.labeling import (
     LabelingStats,
     compare_labeling_methods,
-    label_gazetteer,
-    label_regex,
 )
-from avo_llm1.llm import GazetteerLLM
+from avo_llm1.llm import GazetteerLLM, GenerationConfig, LocalLLM
 from avo_llm1.prompts import vocab_ranks_from_train
+from avo_llm1.reference import REFERENCE_LIMITATION, build_llm_proxy_reference
 from avo_llm1.submission import (
     build_submission,
     check_submission,
@@ -45,26 +56,13 @@ class PipelineResult:
     llm_prompt_winner: int | None
     dev_scores: dict[str, float]
     holdout_mean_f1: float
+    baseline_dev_f1: float
     labeling_stats: list[dict]
     tuning_log: list[dict]
+    generation_compare_log: list[dict]
     error_report: dict
     stage_timings_sec: dict[str, float]
-
-
-def build_proxy_reference(
-    gazetteer_labels: Labels,
-    regex_labels: Labels,
-) -> Labels:
-    """Прокси-эталон: объединение газетира и regex (независимые способы)."""
-    ids = set(gazetteer_labels) | set(regex_labels)
-    reference: Labels = {}
-    for card_id in ids:
-        merged: dict[str, set[str]] = {slot: set() for slot in SLOTS}
-        for source in (gazetteer_labels, regex_labels):
-            for slot in SLOTS:
-                merged[slot].update(source.get(card_id, {}).get(slot, []))
-        reference[card_id] = {slot: sorted(merged[slot]) for slot in SLOTS}
-    return reference
+    reference_note: str
 
 
 def _evaluate_extractor(
@@ -78,6 +76,14 @@ def _evaluate_extractor(
     return mean_f1, result.elapsed_sec
 
 
+def _llm_fit_labels(fit: pd.DataFrame, label_sets: dict[str, Labels]) -> Labels:
+    """Разметка fit для обучения классификатора — только LLM-часть."""
+    llm_part = label_sets.get("llm", {})
+    if not llm_part:
+        return label_sets.get("combined", label_sets.get("gazetteer", {}))
+    return dict(llm_part)
+
+
 def _tune_classifier(
     fit_cards: pd.DataFrame,
     fit_labels: Labels,
@@ -85,18 +91,18 @@ def _tune_classifier(
     reference: Labels,
     vocabs: dict,
 ) -> tuple[TfidfLogRegExtractor, list[dict]]:
-    grid_c = [0.5, 1.0, 2.0]
-    grid_thr = [0.3, 0.5, 0.7]
+    llm_ids = set(fit_labels)
+    train_frame = fit_cards[fit_cards["id"].astype(str).isin(llm_ids)]
     log: list[dict] = []
     best: TfidfLogRegExtractor | None = None
     best_score = -1.0
-    for C in grid_c:
-        for thr in grid_thr:
+    for C in CLASSIFIER_GRID_C:
+        for thr in CLASSIFIER_GRID_THRESHOLD:
+            t0 = time.perf_counter()
             model = TfidfLogRegExtractor(C=C, threshold=thr)
-            model.fit(fit_cards, fit_labels, vocabs)
-            score, elapsed = _evaluate_extractor(
-                model, dev_cards, reference, vocabs
-            )
+            model.fit(train_frame, fit_labels, vocabs)
+            score, _ = _evaluate_extractor(model, dev_cards, reference, vocabs)
+            elapsed = time.perf_counter() - t0
             log.append(
                 {
                     "C": C,
@@ -112,21 +118,63 @@ def _tune_classifier(
     return best, log
 
 
+def _compare_generation_settings(
+    llm,
+    dev: pd.DataFrame,
+    reference: Labels,
+    vocab_ranks: dict[str, list[str]],
+    vocabs,
+    prompt_style: int,
+    max_cards: int = 40,
+) -> list[dict]:
+    subset = dev.head(min(max_cards, len(dev)))
+    ids = set(subset["id"].astype(str))
+    ref_sub = {k: v for k, v in reference.items() if k in ids}
+    rows: list[dict] = []
+    for tokens in (128, EXTRACT_MAX_NEW_TOKENS):
+        ext = LLMExtractor(llm, prompt_style, vocab_ranks=vocab_ranks)
+        old = getattr(llm, "gen_config", None)
+        if isinstance(llm, LocalLLM):
+            llm.gen_config = GenerationConfig(max_new_tokens=tokens)
+        score, elapsed = _evaluate_extractor(
+            ext, subset, ref_sub, vocabs
+        )
+        if isinstance(llm, LocalLLM) and old is not None:
+            llm.gen_config = old
+        rows.append(
+            {
+                "do_sample": False,
+                "max_new_tokens": tokens,
+                "prompt_style": prompt_style,
+                "dev_proxy_f1": round(score, 4),
+                "elapsed_sec": round(elapsed, 2),
+            }
+        )
+    return rows
+
+
 def run(
     data_dir: Path | None = None,
     output_dir: Path = Path("artifacts"),
     use_llm: bool = False,
     expect_full_size: bool = True,
-    dev_size: int = 40,
-    holdout_size: int = 40,
+    dev_size: int | None = None,
+    holdout_size: int | None = None,
     label_sets: dict[str, Labels] | None = None,
     labeling_stats: list[LabelingStats] | None = None,
     shared_llm=None,
     fit_sample_rows: int = LABELING_FIT_SAMPLE_ROWS,
+    dev_reference: Labels | None = None,
+    holdout_reference: Labels | None = None,
+    fast_mode: bool = False,
 ) -> PipelineResult:
     """Выполняет конвейер и сохраняет сабмиты и отчёты."""
     output_dir.mkdir(parents=True, exist_ok=True)
     timings: dict[str, float] = {}
+    if dev_size is None:
+        dev_size = DEV_SIZE_FAST if fast_mode else DEV_SIZE
+    if holdout_size is None:
+        holdout_size = HOLDOUT_SIZE_FAST if fast_mode else HOLDOUT_SIZE
 
     with stage_timer("load_data", timings):
         bundle = load_data(
@@ -144,13 +192,13 @@ def run(
         )
 
     vocab_ranks = vocab_ranks_from_train(bundle.train, bundle.vocabs)
-    cards_by_id = {str(row["id"]): row.to_dict() for _, row in fit.iterrows()}
+    cards_by_id = {
+        str(row["id"]): row.to_dict() for _, row in fit.iterrows()
+    }
 
     if shared_llm is not None:
         llm = shared_llm
     elif use_llm:
-        from avo_llm1.llm import LocalLLM
-
         llm = LocalLLM()
     else:
         llm = GazetteerLLM(bundle.vocabs, cards_by_id)
@@ -166,26 +214,21 @@ def run(
         if labeling_stats is None:
             labeling_stats = []
 
-    fit_labels = label_sets.get("combined", label_sets["gazetteer"])
+    clf_fit_labels = _llm_fit_labels(fit, label_sets)
 
-    with stage_timer("proxy_dev_ref", timings):
-        dev_ids = set(dev["id"].astype(str))
-        proxy_dev_ref = build_proxy_reference(
-            {
-                k: v
-                for k, v in label_gazetteer(dev, bundle.vocabs).items()
-                if k in dev_ids
-            },
-            {
-                k: v
-                for k, v in label_regex(dev, bundle.vocabs).items()
-                if k in dev_ids
-            },
-        )
+    with stage_timer("dev_reference", timings):
+        if dev_reference is None:
+            proxy_dev_ref = build_llm_proxy_reference(
+                dev, llm, bundle.vocabs, vocab_ranks
+            )
+        else:
+            proxy_dev_ref = dev_reference
+            print("stage dev_reference: reused", flush=True)
 
     baseline = GazetteerExtractor()
     llm_prompt_winner: int | None = None
     llm_winner: LLMExtractor | None = None
+    generation_compare_log: list[dict] = []
 
     with stage_timer("llm_prompt_compare_dev", timings):
         if use_llm or hasattr(llm, "model_name"):
@@ -205,13 +248,23 @@ def run(
                 "llm_prompt_1": s1,
                 "llm_prompt_2": s2,
             }
+            if isinstance(llm, LocalLLM):
+                with stage_timer("generation_compare", timings):
+                    generation_compare_log = _compare_generation_settings(
+                        llm,
+                        dev,
+                        proxy_dev_ref,
+                        vocab_ranks,
+                        bundle.vocabs,
+                        llm_prompt_winner,
+                    )
         else:
             llm_winner = LLMExtractor(llm, 1, vocab_ranks=vocab_ranks)
             dev_scores_llm = {}
 
     with stage_timer("classifier_tune", timings):
         clf, clf_log = _tune_classifier(
-            fit, fit_labels, dev, proxy_dev_ref, bundle.vocabs
+            fit, clf_fit_labels, dev, proxy_dev_ref, bundle.vocabs
         )
 
     candidates: list[BaseExtractor] = [baseline, clf]
@@ -221,11 +274,20 @@ def run(
     dev_scores: dict[str, float] = dict(dev_scores_llm)
     with stage_timer("extractor_dev_eval", timings):
         for extractor in candidates:
-            extractor.fit(fit, fit_labels, bundle.vocabs)
+            if extractor.name == "tfidf_logreg":
+                extractor.fit(
+                    fit[fit["id"].astype(str).isin(clf_fit_labels)],
+                    clf_fit_labels,
+                    bundle.vocabs,
+                )
+            else:
+                extractor.fit(fit, clf_fit_labels, bundle.vocabs)
             score, _ = _evaluate_extractor(
                 extractor, dev, proxy_dev_ref, bundle.vocabs
             )
             dev_scores[extractor.name] = score
+
+    baseline_dev_f1 = dev_scores.get(baseline.name, 0.0)
 
     with stage_timer("hybrid_slot_pick", timings):
         per_slot_best: dict[str, BaseExtractor] = {}
@@ -255,7 +317,7 @@ def run(
             )
 
         hybrid = HybridExtractor(per_slot=per_slot_best)
-        hybrid.fit(fit, fit_labels, bundle.vocabs)
+        hybrid.fit(fit, clf_fit_labels, bundle.vocabs)
         hybrid_score, _ = _evaluate_extractor(
             hybrid, dev, proxy_dev_ref, bundle.vocabs
         )
@@ -266,17 +328,21 @@ def run(
     best_extractor = next(x for x in candidates if x.name == best_name)
 
     with stage_timer("holdout", timings):
-        holdout_ref = build_proxy_reference(
-            label_gazetteer(holdout, bundle.vocabs),
-            label_regex(holdout, bundle.vocabs),
-        )
+        if holdout_reference is None:
+            holdout_ref = build_llm_proxy_reference(
+                holdout, llm, bundle.vocabs, vocab_ranks
+            )
+        else:
+            holdout_ref = holdout_reference
         holdout_pred = best_extractor.predict(
             holdout, bundle.vocabs
         ).labels
         _, holdout_mean = per_slot_f1(holdout_ref, holdout_pred)
 
     with stage_timer("error_analysis", timings):
-        error_report = analyze_errors(holdout, holdout_ref, holdout_pred)
+        error_report = analyze_errors(
+            holdout, holdout_ref, holdout_pred, max_examples=5
+        )
 
     with stage_timer("test_submissions", timings):
         baseline_labels = baseline.predict(bundle.test, bundle.vocabs).labels
@@ -304,14 +370,17 @@ def run(
     total = sum(timings.values())
     timings["total_pipeline"] = total
     print(f"stage total_pipeline: {total:.1f}s", flush=True)
+    print(REFERENCE_LIMITATION, flush=True)
 
     result = PipelineResult(
         chosen_extractor=best_name,
         llm_prompt_winner=llm_prompt_winner,
         dev_scores=dev_scores,
         holdout_mean_f1=holdout_mean,
+        baseline_dev_f1=baseline_dev_f1,
         labeling_stats=[asdict(s) for s in labeling_stats],
         tuning_log=clf_log,
+        generation_compare_log=generation_compare_log,
         error_report={
             slot: {
                 "metrics": asdict(rep["metrics"]),
@@ -321,6 +390,7 @@ def run(
             for slot, rep in error_report.items()
         },
         stage_timings_sec=timings,
+        reference_note=REFERENCE_LIMITATION,
     )
 
     (output_dir / "pipeline_report.json").write_text(

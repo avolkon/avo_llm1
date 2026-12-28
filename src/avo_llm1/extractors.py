@@ -13,7 +13,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.multiclass import OneVsRestClassifier
 
-from avo_llm1.config import SLOTS
+from avo_llm1.config import CLASSIFIER_FIT_MAX_ROWS, SLOTS
 from avo_llm1.labeling import label_gazetteer
 from avo_llm1.prompts import (
     EXTRACT_SLOT_GROUPS,
@@ -141,9 +141,15 @@ class TfidfLogRegExtractor(BaseExtractor):
 
     name = "tfidf_logreg"
 
-    def __init__(self, C: float = 1.0, threshold: float = 0.5) -> None:
+    def __init__(
+        self,
+        C: float = 1.0,
+        threshold: float = 0.5,
+        max_fit_rows: int = CLASSIFIER_FIT_MAX_ROWS,
+    ) -> None:
         self.C = C
         self.threshold = threshold
+        self.max_fit_rows = max_fit_rows
         self.vectorizer: TfidfVectorizer | None = None
         self.models: dict[str, OneVsRestClassifier] = {}
 
@@ -153,16 +159,20 @@ class TfidfLogRegExtractor(BaseExtractor):
         fit_labels: Labels,
         vocabs: Vocabs,
     ) -> None:
+        train_frame = fit_cards.head(self.max_fit_rows)
         texts = (
-            fit_cards["title"].astype(str)
+            train_frame["title"].astype(str)
             + " "
-            + fit_cards["description"].astype(str)
+            + train_frame["description"].astype(str)
         ).tolist()
         self.vectorizer = TfidfVectorizer(
-            analyzer="char_wb", ngram_range=(3, 5), min_df=1
+            analyzer="char_wb",
+            ngram_range=(3, 5),
+            min_df=2,
+            max_features=40_000,
         )
         matrix = self.vectorizer.fit_transform(texts)
-        ids = fit_cards["id"].astype(str).tolist()
+        ids = train_frame["id"].astype(str).tolist()
         for slot in SLOTS:
             values = vocabs.get(slot, [])
             if not values:
@@ -174,7 +184,7 @@ class TfidfLogRegExtractor(BaseExtractor):
                     if val in val_index:
                         y[i, val_index[val]] = 1
             estimator = OneVsRestClassifier(
-                LogisticRegression(C=self.C, max_iter=200)
+                LogisticRegression(C=self.C, max_iter=120, solver="lbfgs")
             )
             estimator.fit(matrix, y)
             self.models[slot] = estimator

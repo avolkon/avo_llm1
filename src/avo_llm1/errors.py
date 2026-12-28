@@ -26,7 +26,7 @@ def analyze_errors(
     cards: pd.DataFrame,
     reference: Labels,
     prediction: Labels,
-    max_examples: int = 3,
+    max_examples: int = 5,
 ) -> dict[str, dict]:
     """Возвращает метрики и примеры ошибок по каждому из 11 слотов."""
     slot_scores, _ = per_slot_f1(reference, prediction)
@@ -80,3 +80,27 @@ def _guess_reason(
     if extra:
         return "лишнее срабатывание эвристики/модели"
     return "причина не установлена"
+
+
+def slot_metrics_dataframe(error_report: dict[str, dict]) -> pd.DataFrame:
+    """Таблица F1 по всем слотам для отчёта."""
+    rows = []
+    for slot, payload in error_report.items():
+        m = payload["metrics"]
+        if hasattr(m, "__dict__"):
+            d = m.__dict__
+        else:
+            d = m
+        rows.append(
+            {
+                "slot": slot,
+                "f1": d.get("f1", 0.0),
+                "precision": d.get("precision", 0.0),
+                "recall": d.get("recall", 0.0),
+                "tp": d.get("tp", 0),
+                "fp": d.get("fp", 0),
+                "fn": d.get("fn", 0),
+                "support": d.get("support", 0),
+            }
+        )
+    return pd.DataFrame(rows).sort_values("slot")
