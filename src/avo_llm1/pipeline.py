@@ -126,11 +126,11 @@ def _compare_generation_settings(
     vocabs,
     prompt_style: int,
     few_shot: list[dict] | None = None,
-    max_cards: int = 40,
 ) -> list[dict]:
-    subset = dev.head(min(max_cards, len(dev)))
-    ids = set(subset["id"].astype(str))
-    ref_sub = {k: v for k, v in reference.items() if k in ids}
+    """Сравнение настроек на том же dev и эталоне, что §9.1."""
+    n_cards = len(dev)
+    ids = set(dev["id"].astype(str))
+    ref_dev = {k: v for k, v in reference.items() if k in ids}
     rows: list[dict] = []
     for label, style, shots in (
         ("greedy_128", prompt_style, None),
@@ -149,11 +149,13 @@ def _compare_generation_settings(
                 max_new_tokens=EXTRACT_MAX_NEW_TOKENS
             )
         score, elapsed = _evaluate_extractor(
-            ext, subset, ref_sub, vocabs
+            ext, dev, ref_dev, vocabs
         )
         rows.append(
             {
                 "variant": label,
+                "n_cards": n_cards,
+                "reference": "dev_reference",
                 "do_sample": False,
                 "max_new_tokens": EXTRACT_MAX_NEW_TOKENS,
                 "prompt_style": style,
