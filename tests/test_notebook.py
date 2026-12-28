@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import time
+from io import StringIO
 from pathlib import Path
 
 import nbformat
@@ -47,6 +48,33 @@ def _kaggle_input_tree(tmp_path: Path) -> Path:
     alt.parent.mkdir(parents=True, exist_ok=True)
     alt.symlink_to(canonical, target_is_directory=True)
     return base
+
+
+def _concatenated_notebook_code() -> str:
+    nb = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
+    parts: list[str] = []
+    for cell in nb.get("cells", []):
+        if cell.get("cell_type") != "code":
+            continue
+        src = _python_for_ast(_cell_source(cell))
+        if src.strip():
+            parts.append(src)
+    return "\n\n".join(parts)
+
+
+def test_notebook_concatenated_pyflakes():
+    """Склейка кодовых ячеек: pyflakes ловит неопределённые имена."""
+    if not NOTEBOOK.is_file():
+        pytest.skip("ноутбук не собран")
+    source = _concatenated_notebook_code()
+    from pyflakes.api import check
+    from pyflakes.reporter import Reporter
+
+    out = StringIO()
+    reporter = Reporter(out, out)
+    check(source, "avo_llm1.ipynb", reporter)
+    report = out.getvalue().strip()
+    assert not report, f"pyflakes:\\n{report}"
 
 
 def test_notebook_code_cells_parseable():

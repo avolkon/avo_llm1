@@ -162,6 +162,7 @@ from IPython.display import Markdown, display
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.multiclass import OneVsRestClassifier
+from transformers import pipeline
 
 
 def show_insight(text: str) -> None:
