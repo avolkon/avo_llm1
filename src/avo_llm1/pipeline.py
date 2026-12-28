@@ -125,27 +125,38 @@ def _compare_generation_settings(
     vocab_ranks: dict[str, list[str]],
     vocabs,
     prompt_style: int,
+    few_shot: list[dict] | None = None,
     max_cards: int = 40,
 ) -> list[dict]:
     subset = dev.head(min(max_cards, len(dev)))
     ids = set(subset["id"].astype(str))
     ref_sub = {k: v for k, v in reference.items() if k in ids}
     rows: list[dict] = []
-    for tokens in (128, EXTRACT_MAX_NEW_TOKENS):
-        ext = LLMExtractor(llm, prompt_style, vocab_ranks=vocab_ranks)
-        old = getattr(llm, "gen_config", None)
+    for label, style, shots in (
+        ("greedy_128", prompt_style, None),
+        ("few_shot_128", 3, few_shot or []),
+    ):
+        if style == 3 and not shots:
+            continue
+        ext = LLMExtractor(
+            llm,
+            style,
+            vocab_ranks=vocab_ranks,
+            few_shot=shots,
+        )
         if isinstance(llm, LocalLLM):
-            llm.gen_config = GenerationConfig(max_new_tokens=tokens)
+            llm.gen_config = GenerationConfig(
+                max_new_tokens=EXTRACT_MAX_NEW_TOKENS
+            )
         score, elapsed = _evaluate_extractor(
             ext, subset, ref_sub, vocabs
         )
-        if isinstance(llm, LocalLLM) and old is not None:
-            llm.gen_config = old
         rows.append(
             {
+                "variant": label,
                 "do_sample": False,
-                "max_new_tokens": tokens,
-                "prompt_style": prompt_style,
+                "max_new_tokens": EXTRACT_MAX_NEW_TOKENS,
+                "prompt_style": style,
                 "dev_proxy_f1": round(score, 4),
                 "elapsed_sec": round(elapsed, 2),
             }
@@ -193,7 +204,8 @@ def run(
 
     vocab_ranks = vocab_ranks_from_train(bundle.train, bundle.vocabs)
     cards_by_id = {
-        str(row["id"]): row.to_dict() for _, row in fit.iterrows()
+        str(row["id"]): row.to_dict()
+        for _, row in bundle.train.iterrows()
     }
 
     if shared_llm is not None:
@@ -215,6 +227,22 @@ def run(
             labeling_stats = []
 
     clf_fit_labels = _llm_fit_labels(fit, label_sets)
+    few_shot: list[dict] = []
+    for _, row in fit.head(100).iterrows():
+        cid = str(row["id"])
+        if cid not in clf_fit_labels:
+            continue
+        if not any(clf_fit_labels[cid].get(s) for s in SLOTS):
+            continue
+        few_shot.append(
+            {
+                "title": str(row["title"]),
+                "description": str(row["description"]),
+                "labels": clf_fit_labels[cid],
+            }
+        )
+        if len(few_shot) >= 2:
+            break
 
     with stage_timer("dev_reference", timings):
         if dev_reference is None:
@@ -232,21 +260,32 @@ def run(
 
     with stage_timer("llm_prompt_compare_dev", timings):
         if use_llm or hasattr(llm, "model_name"):
-            llm1 = LLMExtractor(llm, 1, vocab_ranks=vocab_ranks)
-            llm2 = LLMExtractor(llm, 2, vocab_ranks=vocab_ranks)
-            s1, _ = _evaluate_extractor(
-                llm1, dev, proxy_dev_ref, bundle.vocabs
+            styles = (
+                (1, None),
+                (2, None),
+                (3, few_shot),
             )
-            s2, _ = _evaluate_extractor(
-                llm2, dev, proxy_dev_ref, bundle.vocabs
-            )
-            llm_prompt_winner = 1 if s1 >= s2 else 2
+            style_scores: dict[int, float] = {}
+            for style, shots in styles:
+                ext = LLMExtractor(
+                    llm,
+                    style,
+                    vocab_ranks=vocab_ranks,
+                    few_shot=shots,
+                )
+                sc, _ = _evaluate_extractor(
+                    ext, dev, proxy_dev_ref, bundle.vocabs
+                )
+                style_scores[style] = sc
+            llm_prompt_winner = max(style_scores, key=style_scores.get)
             llm_winner = LLMExtractor(
-                llm, llm_prompt_winner, vocab_ranks=vocab_ranks
+                llm,
+                llm_prompt_winner,
+                vocab_ranks=vocab_ranks,
+                few_shot=few_shot if llm_prompt_winner == 3 else None,
             )
             dev_scores_llm = {
-                "llm_prompt_1": s1,
-                "llm_prompt_2": s2,
+                f"llm_prompt_{k}": v for k, v in style_scores.items()
             }
             if isinstance(llm, LocalLLM):
                 with stage_timer("generation_compare", timings):
@@ -257,6 +296,7 @@ def run(
                         vocab_ranks,
                         bundle.vocabs,
                         llm_prompt_winner,
+                        few_shot=few_shot,
                     )
         else:
             llm_winner = LLMExtractor(llm, 1, vocab_ranks=vocab_ranks)

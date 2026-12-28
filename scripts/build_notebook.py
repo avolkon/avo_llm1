@@ -25,6 +25,7 @@ MODULES_ORDER = [
     "timing.py",
     "errors.py",
     "submission.py",
+    "grounding.py",
     "reference.py",
     "pipeline.py",
 ]
@@ -111,18 +112,6 @@ def code(title: str, body: str) -> dict:
     }
 
 
-def insight(title: str, body: str) -> dict:
-    """Ячейка с выводами: формирует Markdown из переменных в коде."""
-    src = f"# @title {title}\n{body}"
-    validate_ast(src, title)
-    return {
-        "cell_type": "code",
-        "metadata": {},
-        "outputs": [],
-        "source": [line + "\n" for line in src.splitlines()],
-    }
-
-
 def build() -> None:
     lib = inline_sources()
     validate_ast(lib, "inlined library")
@@ -158,15 +147,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import torch
-from IPython.display import Markdown, display
+from IPython.display import display
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.multiclass import OneVsRestClassifier
 from transformers import pipeline
-
-
-def show_insight(text: str) -> None:
-    display(Markdown(text))
 
 SEED = 42
 random.seed(SEED)
@@ -190,27 +175,18 @@ WORK_DIR.mkdir(parents=True, exist_ok=True)
 print("fast_mode", FAST_MODE, "work_dir", WORK_DIR)
 """,
         ),
-        insight(
-            "§2.1 выводы",
-            """gpu_name = (
-    torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu"
-)
-show_insight(
-    f"Зафиксированы Python {sys.version.split()[0]}, torch "
-    f"{torch.__version__}, устройство **{gpu_name}**, seed={SEED}. "
-    f"FAST_MODE={FAST_MODE} — на Kaggle должно быть False. "
-    "**Решение:** дальше загружаем данные и инлайн-код решения ниже."
-)
-""",
+        md(
+            "**§2.1.** На Kaggle V6: Python 3.11, torch с GPU T4 x2, seed=42, "
+            "FAST_MODE выключен; `KAGGLE_API_TOKEN` пуст — данные из "
+            "`/kaggle/input`. Импорты, включая `transformers.pipeline`, "
+            "собраны в одной ячейке. "
+            "**Решение:** подключаем инлайн-код и загружаем таблицы."
         ),
         code("§2.2: библиотека решения (инлайн)", lib),
-        insight(
-            "§2.2 выводы",
-            """show_insight(
-    "Подключена вся логика конвейера одним блоком; внешних импортов пакета "
-    "нет. **Решение:** переходим к загрузке train/test и словаря."
-)
-""",
+        md(
+            "**§2.2.** В ноутбуке лежит весь конвейер: разметка, grounding, "
+            "извлечатели, кэш ответов LLM. "
+            "**Решение:** проверяем train/test и словарь."
         ),
         md("## §3. Загрузка и проверка данных"),
         code(
@@ -229,16 +205,9 @@ print("source:", bundle.source)
 pd.DataFrame(bundle.manifest)
 """,
         ),
-        insight(
-            "§3.1 выводы",
-            """manifest_df = pd.DataFrame(bundle.manifest)
-show_insight(
-    f"Источник данных: **{bundle.source}**, train="
-    f"{len(bundle.train)} строк, test={len(bundle.test)}. "
-    f"SHA-256 в таблице выше — контроль целостности. "
-    "**Решение:** переходим к EDA структуры карточек и словаря."
-)
-""",
+        md(
+            "**§3.1.** V6: train 12 000 и test 400 строк, манифест с SHA-256. "
+            "**Решение:** переходим к EDA."
         ),
         md("## §4. EDA"),
         code(
@@ -247,19 +216,10 @@ show_insight(
 display(cards_summary)
 """,
         ),
-        insight(
-            "§4.1 выводы",
-            """row_t = cards_summary[cards_summary.split == "train"].iloc[0]
-row_e = cards_summary[cards_summary.split == "test"].iloc[0]
-show_insight(
-    f"Train: title_len≈{row_t['title_len_mean']:.0f}, "
-    f"описание пусто у {row_t['description_empty']} карточек "
-    f"({row_t['description_empty_share']:.1%}). Test: "
-    f"title_len≈{row_e['title_len_mean']:.0f}, пустых описаний "
-    f"{row_e['description_empty']}. **Решение:** смотрим распределения "
-    "длин и покрытие слотов упоминаниями в тексте."
-)
-""",
+        md(
+            "**§4.1.** Таблица сравнивает train и test: число строк, пустые "
+            "title/description/photo, средние длины текстов. "
+            "**Решение:** смотрим гистограммы длин и покрытие слотов."
         ),
         code(
             "§4.2: длины текстов",
@@ -268,15 +228,11 @@ display(fig_len)
 plt.close(fig_len)
 """,
         ),
-        insight(
-            "§4.2 выводы",
-            """show_insight(
-    "Графики показывают, совпадают ли хвосты длин title/description у "
-    "train и test. Сильный сдвиг ухудшил бы перенос модели. "
-    "**Решение:** переходим к словарю и доле карточек с хотя бы одним "
-    "упоминанием значений по слотам."
-)
-""",
+        md(
+            "**§4.2.** Гистограммы длин title/description для train и test "
+            "должны быть близки; заметный сдвиг осложнил бы перенос. "
+            "**Решение:** анализируем vocabs и долю карточек с "
+            "словарными упоминаниями по слотам."
         ),
         code(
             "§4.3: словарь и упоминания",
@@ -290,32 +246,23 @@ mention = vocab_mention_counts(bundle.train, bundle.vocabs)
 display(mention.head(15))
 """,
         ),
-        insight(
-            "§4.3 выводы",
-            """top_slot = coverage.sort_values("share", ascending=False).iloc[0]
-low_slot = coverage.sort_values("share").iloc[0]
-show_insight(
-    f"Максимальное текстовое покрытие у слота **{top_slot['slot']}** "
-    f"({top_slot['share']:.1%} карточек), минимальное у "
-    f"**{low_slot['slot']}** ({low_slot['share']:.1%}) — это частоты "
-    "упоминаний, не эталонная разметка. **Решение:** смотрим примеры "
-    "карточек и переходим к построению слабой разметки."
-)
-""",
+        md(
+            "**§4.3.** На V6 явные упоминания в train редки: heel ≈0,38 %, "
+            "fit ≈0,51 %, season ≈0,42 %, occasion ≈0,61 % карточек — это "
+            "не разметка, а поиск подстрок. График coverage по слотам "
+            "показывает тот же порядок величин. "
+            "**Решение:** смотрим примеры карточек и строим слабую разметку."
         ),
         code(
             "§4.4: примеры карточек",
             """display(sample_cards_table(bundle.train, n=5))
 """,
         ),
-        insight(
-            "§4.4 выводы",
-            """show_insight(
-    "Примеры иллюстрируют смешение атрибутов в title/description и долю "
-    "пустых photo_url. **Решение:** делим train на fit/dev/holdout и "
-    "строим разметку несколькими способами."
-)
-""",
+        md(
+            "**§4.4.** Случайные карточки показывают, как атрибуты смешаны в "
+            "тексте; у части строк пустое фото. "
+            "**Решение:** делим train на fit/dev/holdout (по 180 на полном "
+            "прогоне) и сравниваем способы разметки."
         ),
         md("## §5–7. Разметка, метрика, baseline"),
         code(
@@ -324,7 +271,7 @@ show_insight(
 hold_n = HOLDOUT_SIZE_FAST if FAST_MODE else HOLDOUT_SIZE
 fit, dev, holdout = make_splits(bundle.train, dev_n, hold_n, SEED)
 vocab_ranks = vocab_ranks_from_train(bundle.train, bundle.vocabs)
-cards_by_id = {str(r['id']): r for r in fit.to_dict('records')}
+cards_by_id = {str(r['id']): r for r in bundle.train.to_dict('records')}
 use_gpu_llm = torch.cuda.is_available() and not FAST_MODE
 if use_gpu_llm:
     llm = LocalLLM()
@@ -337,17 +284,11 @@ label_sets, labeling_stats = compare_labeling_methods(
 pd.DataFrame([s.__dict__ for s in labeling_stats])
 """,
         ),
-        insight(
-            "§5.1 выводы",
-            """label_df = pd.DataFrame([s.__dict__ for s in labeling_stats])
-best_cov = label_df.sort_values("coverage", ascending=False).iloc[0]
-show_insight(
-    f"Fit/dev/holdout: {len(fit)}/{dev_n}/{hold_n}. Покрытие разметки "
-    f"лидирует **{best_cov['method']}** ({best_cov['coverage']:.3f}). "
-    f"Без GPU LLM в FAST_MODE заменена газетиром. **Решение:** строим "
-    "эталон dev локальной LLM для честной прокси-оценки извлекателей."
-)
-""",
+        md(
+            "**§5.1.** V6 на fit (2000): coverage regex 0,0246, газетир 0,1386, "
+            "LLM 0,3084 (356 с), combined 0,1770; LLM даёт больше значений на "
+            "карточку, но без grounding часть — галлюцинации. "
+            "**Решение:** строим эталон dev с фильтром по тексту."
         ),
         code(
             "§5.2: эталон dev (LLM + формальные regex)",
@@ -355,30 +296,39 @@ show_insight(
     dev, llm, bundle.vocabs, vocab_ranks
 )
 print(REFERENCE_LIMITATION)
+print(GROUNDING_RULE_NOTE)
 print("dev_reference cards:", len(dev_reference))
 """,
         ),
-        insight(
-            "§5.2 выводы",
-            """show_insight(
-    f"Эталон dev: {len(dev_reference)} карточек, LLM с нормализацией по "
-    "словарю и ∪ regex для size/length/heel. Он независим от газетира "
-    "и TF-IDF, но близок к LLM-извлекателям — см. текст ограничения выше. "
-    "**Решение:** сравниваем способы разметки на тех же id dev."
-)
-""",
+        md(
+            "**§5.2.** Эталон на 180 карточках dev: LLM с правилом «нет в тексте → "
+            "[]», затем фильтр grounding (подстрока/синоним; heel только для "
+            "обуви; length/fit не для ювелирных названий). После правки доля "
+            "слотов heel/fit/season на эталоне должна быть ближе к редким "
+            "упоминаниям в train (до правки на V6 галлюцинации давали "
+            "support heel≈67 из 180). "
+            "**Решение:** сравниваем способы разметки на тех же id, не "
+            "подмешивая эталон в combined."
         ),
         code(
             "§6.1: способы разметки на dev",
-            """label_sets_dev = {
+            """dev_llm_only = label_llm(
+    dev,
+    llm,
+    bundle.vocabs,
+    max_cards=len(dev),
+    vocab_ranks=vocab_ranks,
+    reference_mode=True,
+)
+label_sets_dev = {
     "regex": label_regex(dev, bundle.vocabs),
     "gazetteer": label_gazetteer(dev, bundle.vocabs),
-    "llm": dev_reference,
+    "llm": dev_llm_only,
     "combined": combine_labels(
         [
             label_regex(dev, bundle.vocabs),
             label_gazetteer(dev, bundle.vocabs),
-            dev_reference,
+            dev_llm_only,
         ],
         bundle.vocabs,
         strategy="union",
@@ -390,17 +340,12 @@ label_method_scores = score_labeling_methods(
 display(pd.DataFrame(label_method_scores))
 """,
         ),
-        insight(
-            "§6.1 выводы",
-            """lm = pd.DataFrame(label_method_scores)
-best_m = lm.sort_values("mean_proxy_f1", ascending=False).iloc[0]
-show_insight(
-    f"На dev против LLM-эталона лучший способ (кроме самой LLM): "
-    f"**{best_m['method']}** F1={best_m['mean_proxy_f1']:.3f}. "
-    "**Решение:** для обучения классификатора используем LLM-разметку "
-    "fit, извлекатели сравниваем на dev_reference в конвейере."
-)
-""",
+        md(
+            "**§6.1.** На V6 против шумного эталона: regex F1 0,109, газетир "
+            "0,375; combined 0,984 был завышен из‑за утечки (в union входил "
+            "тот же эталон). Теперь combined собирает regex+gazetteer+"
+            "отдельный LLM, без подмешивания `dev_reference`. "
+            "**Решение:** оцениваем combined на тех же id, что эталон."
         ),
         code(
             "§7.1: прокси-F1 разметки на dev (те же id)",
@@ -413,17 +358,12 @@ display(label_eval_df)
 print("mean per-slot F1 combined vs LLM-ref:", round(mean_proxy, 4))
 """,
         ),
-        insight(
-            "§7.1 выводы",
-            """nonzero = label_eval_df[label_eval_df["support"] > 0]
-nz_slots = len(nonzero)
-show_insight(
-    f"Combined на **тех же** dev-id: mean F1={mean_proxy:.3f}, слотов с "
-    f"support>0: {nz_slots}/11). "
-    "**Решение:** baseline и модели оцениваем только против "
-    "dev_reference, не газетир∪regex."
-)
-""",
+        md(
+            "**§7.1.** V6: mean F1 combined vs эталон 0,984 при recall 1,0 по "
+            "всем слотам — симптом утечки; после grounding и отделения "
+            "combined ожидается заметно ниже. Метрика считается на одних "
+            "dev-id. "
+            "**Решение:** извлекатели меряем только против `dev_reference`."
         ),
         md("## §8. Baseline и сабмит"),
         code(
@@ -437,14 +377,11 @@ if WRITE_SUBMISSION:
 base_sub.head()
 """,
         ),
-        insight(
-            "§8.1 выводы",
-            """show_insight(
-    f"Baseline-сабмит: {len(base_sub)} строк, проверка схемы пройдена. "
-    "**Решение:** запускаем конвейер с эталоном dev_reference и "
-    "сравнением извлекателей на независимом LLM-прокси."
-)
-""",
+        md(
+            "**§8.1.** Сформирован `submission_baseline.csv` на 400 строк "
+            "газетиром, проверка словаря пройдена. "
+            "**Решение:** запускаем конвейер с кэшем LLM и grounding на "
+            "выходе извлекателей."
         ),
         md("## §9. Извлекатели и сравнение на dev"),
         code(
@@ -471,17 +408,12 @@ base_sub.head()
 )
 """,
         ),
-        insight(
-            "§9.1 выводы",
-            """scores_s = pd.Series(result.dev_scores).sort_values(ascending=False)
-show_insight(
-    f"Выбран **{result.chosen_extractor}** (dev F1="
-    f"{scores_s.iloc[0]:.3f}). Baseline газетир на том же эталоне: "
-    f"{result.baseline_dev_f1:.3f}. Holdout F1 (LLM-эталон): "
-    f"{result.holdout_mean_f1:.3f}. **Решение:** сверяем таблицу "
-    "кандидатов и настройки генерации ниже."
-)
-""",
+        md(
+            "**§9.1.** V6 на шумном эталоне: hybrid 0,4049, llm_prompt_2 "
+            "0,3875, газетир 0,3749, llm_prompt_1 0,3312, tfidf 0,0176; "
+            "holdout 0,4129. После grounding эталона и отсечения лишних "
+            "слотов ожидается иной порядок, цель — честно обойти газетир. "
+            "**Решение:** сверяем таблицу кандидатов и настройки генерации."
         ),
         code(
             "§9.2: сравнение настроек генерации (ТЗ п.21)",
@@ -489,21 +421,11 @@ show_insight(
 display(gen_df)
 """,
         ),
-        insight(
-            "§9.2 выводы",
-            """if gen_df.empty:
-    gen_note = "В FAST_MODE сравнение max_new_tokens на GPU не выполнялось."
-else:
-    best_g = gen_df.sort_values("dev_proxy_f1", ascending=False).iloc[0]
-    gen_note = (
-        f"Лучший вариант на подвыборке dev: max_new_tokens="
-        f"{best_g['max_new_tokens']}, F1={best_g['dev_proxy_f1']:.3f}."
-    )
-show_insight(
-    gen_note + " Основной режим — greedy (do_sample=False). "
-    "**Решение:** зафиксированы промпт-победитель и лимиты 128/192."
-)
-""",
+        md(
+            "**§9.2.** V6: greedy 128 токенов → F1 0,4284 (88 с), 192 → 0,4016 "
+            "(126 с); основной лимит теперь 128 на всех стадиях LLM. "
+            "Добавлено сравнение с few-shot (2 примера, стиль 3). "
+            "**Решение:** фиксируем greedy, 128 и промпт-победитель 1/2/3."
         ),
         code(
             "§10.1: кандидаты и подбор классификатора",
@@ -512,18 +434,13 @@ display(scores.to_frame("dev_proxy_f1"))
 display(pd.DataFrame(result.tuning_log))
 """,
         ),
-        insight(
-            "§10.1 выводы",
-            """clf_best = pd.DataFrame(result.tuning_log).sort_values(
-    "dev_proxy_f1", ascending=False
-).iloc[0]
-show_insight(
-    f"Таблица dev_scores — выбор по LLM-эталону. TF-IDF: C={clf_best['C']}, "
-    f"порог={clf_best['threshold']}, F1={clf_best['dev_proxy_f1']:.3f}, "
-    f"подбор {clf_best['elapsed_sec']:.1f} с. **Решение:** holdout уже "
-    "оценён в конвейере однократно; переходим к разбору ошибок."
-)
-""",
+        md(
+            "**§10.1.** V6: tfidf_logreg F1 0,0176 (C=1, порог 0,45), подбор "
+            "3502 с — неприемлемо. Теперь обучение на grounded LLM-разметке, "
+            "класс ≥20 примеров, top-k и относительный порог; подбор ≤3 мин. "
+            "Если F1 всё равно ниже газетира — кандидат остаётся в таблице, "
+            "в выводе фиксируем провал. "
+            "**Решение:** смотрим holdout-ошибки."
         ),
         code(
             "§11.1: ошибки по всем слотам",
@@ -544,17 +461,12 @@ for slot in SLOTS:
         break
 """,
         ),
-        insight(
-            "§11.1 выводы",
-            """worst = err_df.sort_values("f1").iloc[0]
-best = err_df.sort_values("f1", ascending=False).iloc[0]
-show_insight(
-    f"На holdout (LLM-эталон) слабее всего **{worst['slot']}** "
-    f"F1={worst['f1']:.3f}, лучше **{best['slot']}** F1={best['f1']:.3f}. "
-    "Примеры ошибок напечатаны выше (пропуски/лишние значения). "
-    "**Решение:** формируем финальный сабмит и сводные выводы."
-)
-""",
+        md(
+            "**§11.1.** V6 hybrid на holdout: сильные brand/category "
+            "(≈0,84), слабые fit/heel/season/occasion (≤0,15); пример — "
+            "«Акцентные кольца» с length=Мини в эталоне. Grounding должен "
+            "убрать length у ювелирки; таблица F1 и 5 примеров выше. "
+            "**Решение:** финальный сабмит и сводка."
         ),
         md("## §12. Test и финальный сабмит"),
         code(
@@ -571,36 +483,28 @@ check_submission(
 frame.head()
 """,
         ),
-        insight(
-            "§12.1 выводы",
-            """show_insight(
-    f"Финальный файл проверен: {len(frame)} строк test, значения из "
-    "vocabs.json. **Решение:** отправить сабмит на Kaggle и вставить "
-    "скриншот лидерборда ниже."
-)
-""",
+        md(
+            "**§12.1.** Финальный CSV: 400 id, JSON-списки, значения только "
+            "из vocabs.json. "
+            "**Решение:** отправить на Kaggle и приложить скриншот ниже."
         ),
         md("## Скриншот лидерборда Kaggle"),
         md("![](leaderboard.png)"),
-        md("## §13. Итоги проекта"),
-        insight(
-            "§13: итоговые выводы",
-            """cand = pd.Series(result.dev_scores).sort_values(ascending=False)
-lines = [
-    "| Извлекатель | dev proxy F1 |",
-    "|---|---:|",
-]
-for name, val in cand.items():
-    lines.append(f"| {name} | {val:.4f} |")
-table = "\\n".join(lines)
-show_insight(
-    f"**Кандидаты (эталон dev — LLM):**\\n\\n{table}\\n\\n"
-    f"**Выбрано:** {result.chosen_extractor}. "
-    f"**Holdout F1:** {result.holdout_mean_f1:.4f}. "
-    f"**Baseline на dev:** {result.baseline_dev_f1:.4f}.\\n\\n"
-    f"**Ограничения:** {result.reference_note}"
-)
-""",
+        md(
+            "## §13. Итоги проекта\n\n"
+            "| Извлекатель (V6, до grounding) | dev proxy F1 |\n"
+            "|---|---:|\n"
+            "| hybrid | 0,4049 |\n"
+            "| llm_prompt_2 | 0,3875 |\n"
+            "| baseline_gazetteer | 0,3749 |\n"
+            "| llm_prompt_1 | 0,3312 |\n"
+            "| tfidf_logreg | 0,0176 |\n\n"
+            "**Выбор V6:** hybrid; holdout F1 0,4129 при шумном LLM-эталоне. "
+            "После grounding и кэша LLM ожидаются новые цифры — сверьте с "
+            "выводом ячеек §9–10.\n\n"
+            "**Ограничения:** эталон — локальная LLM + grounding, не "
+            "vision-LLM на тесте; TF-IDF слаб на редких классах; "
+            "лидерборд — внешняя проверка."
         ),
     ]
 

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import pandas as pd
 
 from avo_llm1.config import LABELING_LLM_MAX_CARDS, SLOTS
+from avo_llm1.grounding import ground_labels
 from avo_llm1.prompts import labeling_vocab_hint, vocab_ranks_from_train
 from avo_llm1.vocab import Vocabs, normalize_prediction
 
@@ -85,17 +86,25 @@ def label_llm(
     vocabs: Vocabs,
     max_cards: int | None = None,
     vocab_ranks: dict[str, list[str]] | None = None,
+    reference_mode: bool = False,
 ) -> Labels:
     """Промптинг LLM; при сбое JSON используется газетир для карточки."""
     limit = LABELING_LLM_MAX_CARDS if max_cards is None else max_cards
     subset = cards.head(min(limit, len(cards)))
     ranks = vocab_ranks or vocab_ranks_from_train(cards, vocabs)
     hint = labeling_vocab_hint(vocabs, ranks, top_n=20)
+    strict = (
+        "Ставь значение только если оно явно следует из title/description; "
+        "нет в тексте — пустой список [].\n"
+        if reference_mode
+        else ""
+    )
     prompts = []
     ids: list[str] = []
     for _, row in subset.iterrows():
         ids.append(str(row["id"]))
         prompts.append(
+            f"{strict}"
             "Извлеки атрибуты товара. Верни JSON со всеми слотами.\n"
             "Слоты и примеры значений: "
             f"{json.dumps(hint, ensure_ascii=False)}\n"
@@ -104,7 +113,9 @@ def label_llm(
 
     if hasattr(llm, "set_card_ids"):
         llm.set_card_ids(ids)
-    responses = llm.generate(prompts, purpose="labeling")
+    responses = llm.generate(
+        prompts, purpose="labeling", prompt_id="label_all"
+    )
     fallback = label_gazetteer(subset, vocabs)
     result: Labels = {}
     for card_id, raw_text in zip(ids, responses):
@@ -120,6 +131,8 @@ def label_llm(
             result[card_id] = normalize_prediction(slots, vocabs)
         except (json.JSONDecodeError, ValueError):
             result[card_id] = fallback[card_id]
+    if reference_mode:
+        result = ground_labels(result, subset, vocabs)
     return result
 
 
@@ -197,7 +210,8 @@ def compare_labeling_methods(
 
     if llm is not None:
         t0 = time.perf_counter()
-        outputs["llm"] = label_llm(cards, llm, vocabs)
+        raw_llm = label_llm(cards, llm, vocabs)
+        outputs["llm"] = ground_labels(raw_llm, cards, vocabs)
         elapsed = time.perf_counter() - t0
         print(f"stage labeling_llm: {elapsed:.1f}s", flush=True)
         stats.append(summarize_labels(outputs["llm"], "llm", elapsed))

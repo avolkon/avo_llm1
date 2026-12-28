@@ -43,6 +43,11 @@ class LocalLLM:
         self._pipeline = None
         self._device = device
         self._tokenizer = None
+        self._cache: dict[tuple[str, str, tuple], str] = {}
+        self._pending_ids: list[str] | None = None
+
+    def set_card_ids(self, card_ids: list[str]) -> None:
+        self._pending_ids = card_ids
 
     def _ensure_loaded(self) -> None:
         if self._pipeline is not None:
@@ -68,18 +73,49 @@ class LocalLLM:
         if tokenizer.pad_token is None:
             tokenizer.pad_token = tokenizer.eos_token
 
+    def _settings_tuple(
+        self,
+        purpose: str,
+        new_tokens: int,
+    ) -> tuple:
+        return (
+            purpose,
+            new_tokens,
+            self.gen_config.do_sample,
+            self.gen_config.temperature,
+        )
+
+    def _run_batch(self, batch: list[str], new_tokens: int) -> list[str]:
+        self._ensure_loaded()
+        assert self._pipeline is not None
+        outputs = self._pipeline(
+            batch,
+            batch_size=len(batch),
+            max_new_tokens=new_tokens,
+            do_sample=self.gen_config.do_sample,
+            temperature=self.gen_config.temperature,
+            return_full_text=False,
+            padding=True,
+        )
+        texts: list[str] = []
+        for item in outputs:
+            if isinstance(item, list):
+                texts.append(str(item[0].get("generated_text", "")))
+            else:
+                texts.append(str(item.get("generated_text", "")))
+        return texts
+
     def generate(
         self,
         prompts: list[str],
         *,
         max_new_tokens: int | None = None,
         purpose: str = "extract",
+        prompt_id: str = "default",
     ) -> list[str]:
-        """Генерирует ответы батчами с прогрессом."""
+        """Генерирует ответы батчами с кэшем и прогрессом."""
         if not prompts:
             return []
-        self._ensure_loaded()
-        assert self._pipeline is not None
         new_tokens = max_new_tokens
         if new_tokens is None:
             if purpose == "labeling":
@@ -87,32 +123,43 @@ class LocalLLM:
             else:
                 new_tokens = self.gen_config.max_new_tokens
 
-        texts: list[str] = []
+        settings = self._settings_tuple(purpose, new_tokens)
+        card_ids = self._pending_ids or [str(i) for i in range(len(prompts))]
+        self._pending_ids = None
+
+        out: list[str | None] = [None] * len(prompts)
+        pending: list[tuple[int, tuple[str, str, tuple], str]] = []
+        for idx, (prompt, cid) in enumerate(zip(prompts, card_ids)):
+            key = (cid, prompt_id, settings)
+            if key in self._cache:
+                out[idx] = self._cache[key]
+            else:
+                pending.append((idx, key, prompt))
+
         total = len(prompts)
-        batch_size = LLM_BATCH_SIZE
-        for start in range(0, total, batch_size):
-            batch = prompts[start:start + batch_size]
-            outputs = self._pipeline(
-                batch,
-                batch_size=len(batch),
-                max_new_tokens=new_tokens,
-                do_sample=self.gen_config.do_sample,
-                temperature=self.gen_config.temperature,
-                return_full_text=False,
-                padding=True,
+        done_cached = total - len(pending)
+        if done_cached and done_cached % LLM_PROGRESS_EVERY == 0:
+            print(
+                f"llm {purpose} progress {done_cached}/{total} (cache)",
+                flush=True,
             )
-            for item in outputs:
-                if isinstance(item, list):
-                    texts.append(str(item[0].get("generated_text", "")))
-                else:
-                    texts.append(str(item.get("generated_text", "")))
-            done = min(start + len(batch), total)
+
+        batch_size = LLM_BATCH_SIZE
+        for start in range(0, len(pending), batch_size):
+            chunk = pending[start:start + batch_size]
+            batch_prompts = [p for _, _, p in chunk]
+            texts = self._run_batch(batch_prompts, new_tokens)
+            for (idx, key, _), text in zip(chunk, texts):
+                self._cache[key] = text
+                out[idx] = text
+            done = done_cached + min(start + len(chunk), len(pending))
             if done % LLM_PROGRESS_EVERY == 0 or done == total:
                 print(
                     f"llm {purpose} progress {done}/{total}",
                     flush=True,
                 )
-        return texts
+
+        return [text if text is not None else "" for text in out]
 
 
 class GazetteerLLM:
@@ -122,6 +169,7 @@ class GazetteerLLM:
         self.vocabs = vocabs
         self.cards_by_id = cards_by_id
         self._pending_ids: list[str] | None = None
+        self._cache: dict[tuple[str, str, tuple], str] = {}
 
     def set_card_ids(self, card_ids: list[str]) -> None:
         """Задаёт порядок карточек для следующего вызова generate."""
@@ -133,20 +181,33 @@ class GazetteerLLM:
         *,
         max_new_tokens: int | None = None,
         purpose: str = "extract",
+        prompt_id: str = "default",
     ) -> list[str]:
-        del prompts, max_new_tokens, purpose
+        del max_new_tokens
         import pandas as pd
 
-        card_ids = self._pending_ids or list(self.cards_by_id.keys())
+        settings = (purpose, 0, False, 0.0)
+        card_ids = self._pending_ids or [str(i) for i in range(len(prompts))]
         self._pending_ids = None
-        rows = [
-            self.cards_by_id[cid]
-            for cid in card_ids
-            if cid in self.cards_by_id
-        ]
-        frame = pd.DataFrame(rows)
-        labels = label_gazetteer(frame, self.vocabs)
-        return [
-            json.dumps(labels[str(row["id"])], ensure_ascii=False)
-            for _, row in frame.iterrows()
-        ]
+        out: list[str | None] = [None] * len(card_ids)
+        need_rows: list[dict] = []
+        need_idx: list[int] = []
+        for i, cid in enumerate(card_ids):
+            key = (cid, prompt_id, settings)
+            if key in self._cache:
+                out[i] = self._cache[key]
+            elif cid in self.cards_by_id:
+                need_rows.append(self.cards_by_id[cid])
+                need_idx.append(i)
+
+        if need_rows:
+            frame = pd.DataFrame(need_rows)
+            labels = label_gazetteer(frame, self.vocabs)
+            for row_i, (_, row) in enumerate(frame.iterrows()):
+                cid = str(row["id"])
+                payload = json.dumps(labels[cid], ensure_ascii=False)
+                key = (cid, prompt_id, settings)
+                self._cache[key] = payload
+                out[need_idx[row_i]] = payload
+
+        return [x if x is not None else "{}" for x in out]

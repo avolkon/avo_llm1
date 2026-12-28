@@ -13,7 +13,14 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.multiclass import OneVsRestClassifier
 
-from avo_llm1.config import CLASSIFIER_FIT_MAX_ROWS, SLOTS
+from avo_llm1.config import (
+    CLASSIFIER_FIT_MAX_ROWS,
+    CLASSIFIER_MIN_CLASS_EXAMPLES,
+    CLASSIFIER_RELATIVE_TO_MAX,
+    CLASSIFIER_TOP_K,
+    SLOTS,
+)
+from avo_llm1.grounding import ground_labels
 from avo_llm1.labeling import label_gazetteer
 from avo_llm1.prompts import (
     EXTRACT_SLOT_GROUPS,
@@ -70,10 +77,12 @@ class LLMExtractor(BaseExtractor):
         llm,
         prompt_style: int = 1,
         vocab_ranks: dict[str, list[str]] | None = None,
+        few_shot: list[dict] | None = None,
     ) -> None:
         self.llm = llm
         self.prompt_style = prompt_style
         self.vocab_ranks = vocab_ranks
+        self.few_shot = few_shot or []
         self.name = f"llm_prompt_{prompt_style}"
 
     def _build_group_prompt(
@@ -82,16 +91,35 @@ class LLMExtractor(BaseExtractor):
         slots: tuple[str, ...],
         compact: dict[str, list[str]],
     ) -> str:
+        strict = (
+            "Ставь значение только если оно есть в title/description; "
+            "иначе [].\n"
+        )
         if self.prompt_style == 1:
             header = (
+                f"{strict}"
                 "Верни JSON только для слотов "
                 f"{list(slots)}; значения из списка.\n"
             )
-        else:
+        elif self.prompt_style == 2:
             header = (
+                f"{strict}"
                 "Пример: {'colors':['черный']}. Пустой слот = [].\n"
                 f"Слоты: {list(slots)}.\n"
             )
+        else:
+            shots = ""
+            for ex in self.few_shot[:2]:
+                shot_slots = {
+                    s: ex["labels"].get(s, [])
+                    for s in slots
+                    if ex["labels"].get(s)
+                }
+                shots += (
+                    f"Пример: title={ex['title'][:80]!r} → "
+                    f"{json.dumps(shot_slots, ensure_ascii=False)}\n"
+                )
+            header = f"{strict}{shots}"
         return (
             f"{header}"
             f"Словарь: {json.dumps(compact, ensure_ascii=False)}\n"
@@ -105,7 +133,7 @@ class LLMExtractor(BaseExtractor):
         labels: Labels = {cid: {s: [] for s in SLOTS} for cid in card_ids}
         fallback = label_gazetteer(cards, vocabs)
 
-        for _group_name, slot_tuple in EXTRACT_SLOT_GROUPS:
+        for group_name, slot_tuple in EXTRACT_SLOT_GROUPS:
             compact = compact_vocab_slice(vocabs, ranks, slot_tuple)
             prompts = [
                 self._build_group_prompt(row, slot_tuple, compact)
@@ -113,7 +141,10 @@ class LLMExtractor(BaseExtractor):
             ]
             if hasattr(self.llm, "set_card_ids"):
                 self.llm.set_card_ids(card_ids)
-            responses = self.llm.generate(prompts, purpose="extract")
+            pid = f"ext_s{self.prompt_style}_{group_name}"
+            responses = self.llm.generate(
+                prompts, purpose="extract", prompt_id=pid
+            )
             for card_id, raw in zip(card_ids, responses):
                 try:
                     start = raw.find("{")
@@ -133,6 +164,7 @@ class LLMExtractor(BaseExtractor):
 
         for card_id in labels:
             labels[card_id] = normalize_prediction(labels[card_id], vocabs)
+        labels = ground_labels(labels, cards, vocabs)
         return ExtractorResult(labels, time.perf_counter() - t0)
 
 
@@ -152,6 +184,7 @@ class TfidfLogRegExtractor(BaseExtractor):
         self.max_fit_rows = max_fit_rows
         self.vectorizer: TfidfVectorizer | None = None
         self.models: dict[str, OneVsRestClassifier] = {}
+        self.slot_values: dict[str, list[str]] = {}
 
     def fit(
         self,
@@ -177,8 +210,20 @@ class TfidfLogRegExtractor(BaseExtractor):
             values = vocabs.get(slot, [])
             if not values:
                 continue
-            y = np.zeros((len(ids), len(values)), dtype=int)
-            val_index = {v: i for i, v in enumerate(values)}
+            counts: dict[str, int] = {v: 0 for v in values}
+            for card_id in ids:
+                for val in fit_labels.get(card_id, {}).get(slot, []):
+                    if val in counts:
+                        counts[val] += 1
+            active = [
+                v
+                for v in values
+                if counts[v] >= CLASSIFIER_MIN_CLASS_EXAMPLES
+            ]
+            if not active:
+                continue
+            val_index = {v: i for i, v in enumerate(active)}
+            y = np.zeros((len(ids), len(active)), dtype=int)
             for i, card_id in enumerate(ids):
                 for val in fit_labels.get(card_id, {}).get(slot, []):
                     if val in val_index:
@@ -188,6 +233,7 @@ class TfidfLogRegExtractor(BaseExtractor):
             )
             estimator.fit(matrix, y)
             self.models[slot] = estimator
+            self.slot_values[slot] = active
 
     def predict(self, cards: pd.DataFrame, vocabs: Vocabs) -> ExtractorResult:
         t0 = time.perf_counter()
@@ -204,21 +250,32 @@ class TfidfLogRegExtractor(BaseExtractor):
             labels[str(row["id"])] = {s: [] for s in SLOTS}
 
         for slot, model in self.models.items():
-            values = vocabs.get(slot, [])
-            if not values:
+            active = self.slot_values.get(slot, [])
+            if not active:
                 continue
             prob = model.predict_proba(matrix)
             for row_idx, card_id in enumerate(cards["id"].astype(str)):
-                picked = []
-                for val_idx, val in enumerate(values):
+                scored: list[tuple[str, float]] = []
+                for val_idx, val in enumerate(active):
                     score = prob[row_idx][val_idx]
                     if isinstance(score, np.ndarray):
-                        score = score[1] if score.shape else score.item()
-                    if score >= self.threshold:
-                        picked.append(val)
+                        score = float(score[1] if score.shape else score.item())
+                    else:
+                        score = float(score)
+                    scored.append((val, score))
+                scored.sort(key=lambda x: x[1], reverse=True)
+                max_p = scored[0][1] if scored else 0.0
+                picked = []
+                for val, score in scored[:CLASSIFIER_TOP_K]:
+                    if score < self.threshold:
+                        continue
+                    if score < max_p * CLASSIFIER_RELATIVE_TO_MAX:
+                        continue
+                    picked.append(val)
                 labels[card_id][slot] = normalize_prediction(
                     {slot: picked}, vocabs
                 )[slot]
+        labels = ground_labels(labels, cards, vocabs)
         return ExtractorResult(labels, time.perf_counter() - t0)
 
 
@@ -261,4 +318,5 @@ class HybridExtractor(BaseExtractor):
             slot_labels = cache[extractor.name].labels
             for card_id in labels:
                 labels[card_id][slot] = slot_labels[card_id].get(slot, [])
+        labels = ground_labels(labels, cards, vocabs)
         return ExtractorResult(labels, time.perf_counter() - t0)
