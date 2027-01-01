@@ -52,10 +52,12 @@ class BaseExtractor(ABC):
         fit_labels: Labels,
         vocabs: Vocabs,
     ) -> None:
+        """Обучает извлекатель."""
         del fit_cards, fit_labels, vocabs
 
     @abstractmethod
     def predict(self, cards: pd.DataFrame, vocabs: Vocabs) -> ExtractorResult:
+        """Предсказывает атрибуты карточек."""
         raise NotImplementedError
 
 
@@ -71,6 +73,7 @@ class GazetteerExtractor(BaseExtractor):
         *,
         apply_grounding: bool = True,
     ) -> ExtractorResult:
+        """Предсказывает атрибуты карточек."""
         del apply_grounding
         t0 = time.perf_counter()
         labels = label_gazetteer(cards, vocabs)
@@ -87,6 +90,7 @@ class LLMExtractor(BaseExtractor):
         vocab_ranks: dict[str, list[str]] | None = None,
         few_shot: list[dict] | None = None,
     ) -> None:
+        """Служебная функция `__init__`."""
         self.llm = llm
         self.prompt_style = prompt_style
         self.vocab_ranks = vocab_ranks
@@ -99,6 +103,7 @@ class LLMExtractor(BaseExtractor):
         slots: tuple[str, ...],
         compact: dict[str, list[str]],
     ) -> str:
+        """Промпт для группы слотов."""
         strict = (
             "Ставь значение только если оно есть в title/description; "
             "иначе [].\n"
@@ -141,6 +146,7 @@ class LLMExtractor(BaseExtractor):
         *,
         apply_grounding: bool = True,
     ) -> ExtractorResult:
+        """Предсказывает атрибуты карточек."""
         t0 = time.perf_counter()
         ranks = self.vocab_ranks or vocab_ranks_from_train(cards, vocabs)
         card_ids = [str(row["id"]) for _, row in cards.iterrows()]
@@ -194,6 +200,7 @@ class TfidfLogRegExtractor(BaseExtractor):
         threshold: float = 0.5,
         max_fit_rows: int = CLASSIFIER_FIT_MAX_ROWS,
     ) -> None:
+        """Служебная функция `__init__`."""
         self.C = C
         self.threshold = threshold
         self.max_fit_rows = max_fit_rows
@@ -207,6 +214,7 @@ class TfidfLogRegExtractor(BaseExtractor):
         fit_labels: Labels,
         vocabs: Vocabs,
     ) -> None:
+        """Обучает извлекатель."""
         train_frame = fit_cards.head(self.max_fit_rows)
         texts = (
             train_frame["title"].astype(str)
@@ -257,6 +265,7 @@ class TfidfLogRegExtractor(BaseExtractor):
         *,
         apply_grounding: bool = True,
     ) -> ExtractorResult:
+        """Предсказывает атрибуты карточек."""
         t0 = time.perf_counter()
         if self.vectorizer is None:
             raise RuntimeError("классификатор не обучен: вызовите fit")
@@ -280,7 +289,8 @@ class TfidfLogRegExtractor(BaseExtractor):
                 for val_idx, val in enumerate(active):
                     score = prob[row_idx][val_idx]
                     if isinstance(score, np.ndarray):
-                        score = float(score[1] if score.shape else score.item())
+                        score = float(
+                            score[1] if score.shape else score.item())
                     else:
                         score = float(score)
                     scored.append((val, score))
@@ -306,7 +316,9 @@ class VLMExtractor(BaseExtractor):
 
     name = "vlm_photo_text"
 
-    def __init__(self, vlm, image_cache: Path, *, reference_mode: bool = False) -> None:
+    def __init__(self, vlm, image_cache: Path, *,
+                 reference_mode: bool = False) -> None:
+        """Служебная функция `__init__`."""
         self.vlm = vlm
         self.image_cache = image_cache
         self.reference_mode = reference_mode
@@ -318,6 +330,7 @@ class VLMExtractor(BaseExtractor):
         *,
         apply_grounding: bool = True,
     ) -> ExtractorResult:
+        """Предсказывает атрибуты карточек."""
         del apply_grounding
         t0 = time.perf_counter()
         labels = self.vlm.label_cards(
@@ -341,6 +354,7 @@ class HybridExtractor(BaseExtractor):
         per_slot: dict[str, BaseExtractor],
         fitted: dict[str, BaseExtractor] | None = None,
     ) -> None:
+        """Служебная функция `__init__`."""
         self.per_slot = per_slot
         self.fitted = fitted or {}
 
@@ -350,6 +364,7 @@ class HybridExtractor(BaseExtractor):
         fit_labels: Labels,
         vocabs: Vocabs,
     ) -> None:
+        """Обучает извлекатель."""
         seen: set[str] = set()
         for extractor in self.per_slot.values():
             if extractor.name in seen:
@@ -364,6 +379,7 @@ class HybridExtractor(BaseExtractor):
         *,
         apply_grounding: bool = True,
     ) -> ExtractorResult:
+        """Предсказывает атрибуты карточек."""
         t0 = time.perf_counter()
         cache: dict[str, ExtractorResult] = {}
         labels: Labels = {

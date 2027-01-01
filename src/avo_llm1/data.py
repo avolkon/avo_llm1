@@ -48,6 +48,7 @@ class DataBundle:
 
 
 def _sha256(path: Path) -> str:
+    """Считает SHA-256 файла."""
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
@@ -56,6 +57,7 @@ def _sha256(path: Path) -> str:
 
 
 def _directory_has_required_files(directory: Path) -> bool:
+    """Проверяет обязательные файлы в каталоге."""
     return directory.is_dir() and all(
         (directory / name).is_file() for name in REQUIRED_FILES
     )
@@ -81,6 +83,7 @@ def _kaggle_candidate_rank(path: Path) -> tuple[int, str]:
 
 
 def _dedupe_paths_by_realpath(paths: list[Path]) -> list[Path]:
+    """Убирает дубликаты путей по realpath."""
     unique: dict[str, Path] = {}
     for path in paths:
         key = os.path.realpath(path)
@@ -131,6 +134,7 @@ def _find_kaggle_data_dir() -> Path | None:
 
 
 def _download_via_kaggle_api(target: Path) -> None:
+    """Скачивает данные через Kaggle API."""
     token = os.environ.get(KAGGLE_TOKEN_ENV, "").strip()
     if not token:
         raise RuntimeError(
@@ -195,6 +199,7 @@ def resolve_data_dir(
 
 
 def _read_csv(path: Path) -> pd.DataFrame:
+    """Читает CSV карточек."""
     frame = pd.read_csv(path, dtype={"id": str})
     for col in ("description", "photo_url"):
         if col in frame.columns:
@@ -205,6 +210,7 @@ def _read_csv(path: Path) -> pd.DataFrame:
 
 
 def _check_schema(train: pd.DataFrame, test: pd.DataFrame) -> None:
+    """Проверяет схему таблицы."""
     expected = ["id", "title", "description", "photo_url"]
     for name, frame in ("train", train), ("test", test):
         missing = [c for c in expected if c not in frame.columns]
@@ -220,6 +226,7 @@ def _check_schema(train: pd.DataFrame, test: pd.DataFrame) -> None:
 
 
 def _check_manifest(manifest_rows: list[dict[str, str]]) -> None:
+    """Формирует строки манифеста файлов."""
     if not DATA_MANIFEST:
         return
     for row in manifest_rows:

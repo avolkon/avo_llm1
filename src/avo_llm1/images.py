@@ -15,6 +15,7 @@ IMAGE_MAX_BYTES = 8_000_000
 
 
 def photo_url_nonempty(value: object) -> bool:
+    """Доля карточек с непустым photo_url."""
     return bool(str(value or "").strip())
 
 
@@ -32,6 +33,7 @@ def photo_coverage_frame(frame: pd.DataFrame) -> dict[str, float | int]:
 
 
 def _cache_path(cache_dir: Path, url: str) -> Path:
+    """Путь кэша изображения по URL."""
     digest = hashlib.sha256(url.strip().encode("utf-8")).hexdigest()
     return cache_dir / f"{digest}.jpg"
 

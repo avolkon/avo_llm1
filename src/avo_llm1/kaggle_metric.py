@@ -1,4 +1,4 @@
-"""Реализация kaggle_metric.score соревнования (сверка с data/kaggle_metric.py)."""
+"""Метрика kaggle_metric.score (сверка с data/kaggle_metric.py)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from avo_llm1.config import SLOTS
 
 
 def _parse_cell(value: object) -> set[str]:
+    """Разбирает JSON-ячейку сабмита."""
     if value is None:
         return set()
     text = str(value).strip()

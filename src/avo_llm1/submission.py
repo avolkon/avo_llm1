@@ -36,7 +36,7 @@ def build_submission(
 def write_submission(frame: pd.DataFrame, path: Path) -> None:
     """Записывает CSV (полная проверка — через check_submission)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    frame.to_csv(path, index=False)
+    frame.to_csv(path, index=False)  # submission
 
 
 def check_submission(

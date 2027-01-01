@@ -71,6 +71,7 @@ def _guess_reason(
     extra: list[str],
     row: pd.Series | None,
 ) -> str:
+    """Краткая причина ошибки извлечения."""
     if row is not None and str(row.get("photo_url", "")).strip() and missed:
         return "возможно атрибут на фото (не проверено по изображению)"
     if missed and extra:

@@ -91,7 +91,8 @@ def parse_slot_cell(raw: str) -> list[str]:
     return [str(x) for x in data]
 
 
-def labels_to_submission_frame(labels: Labels, slots: Iterable[str] = SLOTS) -> pd.DataFrame:
+def labels_to_submission_frame(
+        labels: Labels, slots: Iterable[str] = SLOTS) -> pd.DataFrame:
     """Собирает DataFrame в формате sample_submission из словаря меток."""
     rows = []
     for card_id in sorted(labels):
@@ -136,7 +137,8 @@ def official_metric_score(
     return float(score(solution, submission, row_id_column_name="id"))
 
 
-def slot_fill_rates(labels: Labels, slots: Iterable[str] = SLOTS) -> dict[str, float]:
+def slot_fill_rates(
+        labels: Labels, slots: Iterable[str] = SLOTS) -> dict[str, float]:
     """Доля карточек с хотя бы одним значением в слоте."""
     n = len(labels) or 1
     rates: dict[str, float] = {}

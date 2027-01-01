@@ -38,6 +38,7 @@ class LocalLLM:
         gen_config: GenerationConfig | None = None,
         device: str | None = None,
     ) -> None:
+        """Служебная функция `__init__`."""
         self.model_name = model_name
         self.revision = revision
         self.gen_config = gen_config or GenerationConfig()
@@ -48,14 +49,17 @@ class LocalLLM:
         self._pending_ids: list[str] | None = None
 
     def set_card_ids(self, card_ids: list[str]) -> None:
+        """Функция `set card ids`."""
         self._pending_ids = card_ids
 
     def unload(self) -> None:
+        """Функция `unload`."""
         self._pipeline = None
         self._tokenizer = None
         release_cuda_memory()
 
     def _ensure_loaded(self) -> None:
+        """Служебная функция `_ensure_loaded`."""
         if self._pipeline is not None:
             return
         import torch
@@ -87,6 +91,7 @@ class LocalLLM:
         purpose: str,
         new_tokens: int,
     ) -> tuple:
+        """Служебная функция `_settings_tuple`."""
         return (
             purpose,
             new_tokens,
@@ -95,6 +100,7 @@ class LocalLLM:
         )
 
     def _run_batch(self, batch: list[str], new_tokens: int) -> list[str]:
+        """Служебная функция `_run_batch`."""
         self._ensure_loaded()
         assert self._pipeline is not None
         outputs = self._pipeline(
@@ -123,58 +129,77 @@ class LocalLLM:
         prompt_id: str = "default",
     ) -> list[str]:
         """Генерирует ответы батчами с кэшем и прогрессом."""
-        if not prompts:
-            return []
-        new_tokens = max_new_tokens
-        if new_tokens is None:
-            if purpose == "labeling":
-                new_tokens = LABELING_MAX_NEW_TOKENS
-            else:
-                new_tokens = self.gen_config.max_new_tokens
+        return _llm_generate(
+            self,
+            prompts,
+            max_new_tokens=max_new_tokens,
+            purpose=purpose,
+            prompt_id=prompt_id,
+        )
 
-        settings = self._settings_tuple(purpose, new_tokens)
-        card_ids = self._pending_ids or [str(i) for i in range(len(prompts))]
-        self._pending_ids = None
 
-        out: list[str | None] = [None] * len(prompts)
-        pending: list[tuple[int, tuple[str, str, tuple], str]] = []
-        for idx, (prompt, cid) in enumerate(zip(prompts, card_ids)):
-            key = (cid, prompt_id, settings)
-            if key in self._cache:
-                out[idx] = self._cache[key]
-            else:
-                pending.append((idx, key, prompt))
+def _llm_generate(
+    llm: LocalLLM,
+    prompts: list[str],
+    *,
+    max_new_tokens: int | None = None,
+    purpose: str = "extract",
+    prompt_id: str = "default",
+) -> list[str]:
+    """Пакетная генерация с кэшем (вынесено из LocalLLM для компактности)."""
+    if not prompts:
+        return []
+    new_tokens = max_new_tokens
+    if new_tokens is None:
+        if purpose == "labeling":
+            new_tokens = LABELING_MAX_NEW_TOKENS
+        else:
+            new_tokens = llm.gen_config.max_new_tokens
 
-        total = len(prompts)
-        done_cached = total - len(pending)
-        if done_cached and done_cached % LLM_PROGRESS_EVERY == 0:
+    settings = llm._settings_tuple(purpose, new_tokens)
+    card_ids = llm._pending_ids or [str(i) for i in range(len(prompts))]
+    llm._pending_ids = None
+
+    out: list[str | None] = [None] * len(prompts)
+    pending: list[tuple[int, tuple[str, str, tuple], str]] = []
+    for idx, (prompt, cid) in enumerate(zip(prompts, card_ids)):
+        key = (cid, prompt_id, settings)
+        if key in llm._cache:
+            out[idx] = llm._cache[key]
+        else:
+            pending.append((idx, key, prompt))
+
+    total = len(prompts)
+    done_cached = total - len(pending)
+    if done_cached and done_cached % LLM_PROGRESS_EVERY == 0:
+        print(
+            f"llm {purpose} progress {done_cached}/{total} (cache)",
+            flush=True,
+        )
+
+    batch_size = LLM_BATCH_SIZE
+    for start in range(0, len(pending), batch_size):
+        chunk = pending[start:start + batch_size]
+        batch_prompts = [p for _, _, p in chunk]
+        texts = llm._run_batch(batch_prompts, new_tokens)
+        for (idx, key, _), text in zip(chunk, texts):
+            llm._cache[key] = text
+            out[idx] = text
+        done = done_cached + min(start + len(chunk), len(pending))
+        if done % LLM_PROGRESS_EVERY == 0 or done == total:
             print(
-                f"llm {purpose} progress {done_cached}/{total} (cache)",
+                f"llm {purpose} progress {done}/{total}",
                 flush=True,
             )
 
-        batch_size = LLM_BATCH_SIZE
-        for start in range(0, len(pending), batch_size):
-            chunk = pending[start:start + batch_size]
-            batch_prompts = [p for _, _, p in chunk]
-            texts = self._run_batch(batch_prompts, new_tokens)
-            for (idx, key, _), text in zip(chunk, texts):
-                self._cache[key] = text
-                out[idx] = text
-            done = done_cached + min(start + len(chunk), len(pending))
-            if done % LLM_PROGRESS_EVERY == 0 or done == total:
-                print(
-                    f"llm {purpose} progress {done}/{total}",
-                    flush=True,
-                )
-
-        return [text if text is not None else "" for text in out]
+    return [text if text is not None else "" for text in out]
 
 
 class GazetteerLLM:
     """Заглушка LLM для тестов и запуска без GPU: JSON из газетира."""
 
     def __init__(self, vocabs: Vocabs, cards_by_id: dict[str, dict]) -> None:
+        """Служебная функция `__init__`."""
         self.vocabs = vocabs
         self.cards_by_id = cards_by_id
         self._pending_ids: list[str] | None = None
@@ -192,6 +217,7 @@ class GazetteerLLM:
         purpose: str = "extract",
         prompt_id: str = "default",
     ) -> list[str]:
+        """Функция `generate`."""
         del max_new_tokens
         import pandas as pd
 

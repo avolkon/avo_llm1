@@ -18,7 +18,8 @@ EXTRACT_SLOT_GROUPS: list[tuple[str, tuple[str, ...]]] = [
 ]
 
 
-def vocab_ranks_from_train(train: pd.DataFrame, vocabs: Vocabs) -> dict[str, list[str]]:
+def vocab_ranks_from_train(
+        train: pd.DataFrame, vocabs: Vocabs) -> dict[str, list[str]]:
     """Ранжирует значения слота по упоминаниям в train, затем остальные."""
     text_series = (
         train["title"].astype(str) + " " + train["description"].astype(str)

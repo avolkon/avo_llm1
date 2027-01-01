@@ -69,10 +69,12 @@ GROUNDING_RULE_NOTE = (
 
 
 def _ground_text(title: str, description: str) -> str:
+    """Ограничивает ответ словарём и текстом карточки."""
     return f"{title} {description}".lower().replace("ё", "е")
 
 
 def _keyword_hit(text: str, keywords: tuple[str, ...]) -> bool:
+    """Ищет ключевое слово в тексте."""
     return any(kw in text for kw in keywords)
 
 
@@ -89,6 +91,7 @@ def slot_applicable(slot: str, title: str, description: str) -> bool:
 
 
 def _ground_word_hits(text: str, token: str) -> bool:
+    """Сопоставляет слова со словарём."""
     pattern = rf"(?<!\w){re.escape(token.lower())}(?!\w)"
     return re.search(pattern, text, re.I) is not None
 
@@ -117,6 +120,7 @@ def value_has_text_evidence(
 
 
 def _normalize_token(token: str) -> str:
+    """Нормализует токен."""
     return token.strip().lower().replace("ё", "е")
 
 
@@ -126,6 +130,7 @@ def ground_card_slots(
     row: pd.Series,
     vocabs: Vocabs,
 ) -> dict[str, list[str]]:
+    """Grounding по всем слотам карточки."""
     title = str(row.get("title", ""))
     description = str(row.get("description", ""))
     grounded: dict[str, list[str]] = {s: [] for s in SLOTS}
