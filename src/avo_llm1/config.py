@@ -12,6 +12,23 @@ KAGGLE_INPUT_DIR = Path(
 KAGGLE_API_TOKEN_PLACEHOLDER = ""
 KAGGLE_TOKEN_ENV = "KAGGLE_API_TOKEN"
 
+
+def configure_hf_progress_bars() -> None:
+    """Отключает прогресс-бары Hugging Face в сохранённых логах."""
+    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+    try:
+        from transformers.utils import logging as hf_logging
+
+        hf_logging.disable_progress_bar()
+    except ImportError:
+        pass
+    try:
+        _ds = __import__("datasets")
+        _ds.logging.disable_progress_bar()
+    except ImportError:
+        pass
+
+
 DATA_MANIFEST: dict[str, str] = {}
 
 LLM_MODEL = "Qwen/Qwen2.5-1.5B-Instruct"

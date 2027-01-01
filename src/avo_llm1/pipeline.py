@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import pandas as pd
+import torch
 
 from avo_llm1.config import (
     CLASSIFIER_GRID_C,
@@ -21,7 +22,7 @@ from avo_llm1.config import (
     SEED,
     SLOTS,
 )
-from avo_llm1.data import load_data, make_splits
+from avo_llm1.data import load_data, make_splits, print_split_report
 from avo_llm1.errors import analyze_errors
 from avo_llm1.evaluation import per_slot_f1
 from avo_llm1.extractors import (
@@ -40,9 +41,9 @@ from avo_llm1.llm import GazetteerLLM, GenerationConfig, LocalLLM
 from avo_llm1.prompts import vocab_ranks_from_train
 from avo_llm1.reference import (
     REFERENCE_LIMITATION,
-    TEXT_REFERENCE_LIMITATION,
     build_llm_proxy_reference,
     build_vlm_proxy_reference,
+    print_reference_info,
 )
 from avo_llm1.devices import cuda_count, pick_llm_device, pick_vlm_device
 from avo_llm1.vlm import LocalVLM, make_vlm
@@ -176,27 +177,45 @@ def _compare_generation_settings(
     prompt_style: int,
     few_shot: list[dict] | None = None,
 ) -> list[dict]:
-    """Сравнение настроек на том же dev и эталоне, что §9.1."""
+    """Сравнение настроек генерации на dev с тем же эталоном, что §9.1."""
+    if not isinstance(llm, LocalLLM):
+        return []
     n_cards = len(dev)
     ids = set(dev["id"].astype(str))
     ref_dev = {k: v for k, v in reference.items() if k in ids}
+    shots = few_shot if prompt_style == 3 else None
+    variants: list[tuple[str, GenerationConfig]] = [
+        (
+            "greedy_128",
+            GenerationConfig(max_new_tokens=EXTRACT_MAX_NEW_TOKENS),
+        ),
+        (
+            "greedy_64",
+            GenerationConfig(max_new_tokens=64, do_sample=False),
+        ),
+        (
+            "sample_t03_p09",
+            GenerationConfig(
+                max_new_tokens=EXTRACT_MAX_NEW_TOKENS,
+                do_sample=True,
+                temperature=0.3,
+                top_p=0.9,
+            ),
+        ),
+    ]
+    saved_cfg = llm.gen_config
     rows: list[dict] = []
-    for label, style, shots in (
-        ("greedy_128", prompt_style, None),
-        ("few_shot_128", 3, few_shot or []),
-    ):
-        if style == 3 and not shots:
-            continue
+    for label, cfg in variants:
+        llm._cache.clear()
+        llm.gen_config = cfg
         ext = LLMExtractor(
             llm,
-            style,
+            prompt_style,
             vocab_ranks=vocab_ranks,
             few_shot=shots,
         )
-        if isinstance(llm, LocalLLM):
-            llm.gen_config = GenerationConfig(
-                max_new_tokens=EXTRACT_MAX_NEW_TOKENS
-            )
+        if cfg.do_sample:
+            torch.manual_seed(SEED)
         score, elapsed = _evaluate_extractor(
             ext, dev, ref_dev, vocabs
         )
@@ -205,13 +224,16 @@ def _compare_generation_settings(
                 "variant": label,
                 "n_cards": n_cards,
                 "reference": "dev_reference",
-                "do_sample": False,
-                "max_new_tokens": EXTRACT_MAX_NEW_TOKENS,
-                "prompt_style": style,
+                "do_sample": cfg.do_sample,
+                "max_new_tokens": cfg.max_new_tokens,
+                "temperature": cfg.temperature if cfg.do_sample else 0.0,
+                "top_p": cfg.top_p if cfg.do_sample else 1.0,
+                "prompt_style": prompt_style,
                 "dev_proxy_f1": round(score, 4),
                 "elapsed_sec": round(elapsed, 2),
             }
         )
+    llm.gen_config = saved_cfg
     return rows
 
 
@@ -270,6 +292,14 @@ def _pipeline_load_context(
             dev_size=dev_size,
             holdout_size=holdout_size,
             seed=SEED,
+        )
+        print_split_report(
+            fit,
+            dev,
+            holdout,
+            seed=SEED,
+            dev_target=dev_size,
+            holdout_target=holdout_size,
         )
     vocab_ranks = vocab_ranks_from_train(bundle.train, bundle.vocabs)
     cards_by_id = {
@@ -355,12 +385,17 @@ def _pipeline_build_dev_reference(
             proxy_dev_ref = build_vlm_proxy_reference(
                 dev, vlm, bundle.vocabs, image_cache_dir
             )
-            print(REFERENCE_LIMITATION, flush=True)
+            print_reference_info("vlm")
         else:
             proxy_dev_ref = build_llm_proxy_reference(
                 dev, llm, bundle.vocabs, vocab_ranks
             )
-            print(REFERENCE_LIMITATION, flush=True)
+            print_reference_info("text")
+        ref_src = "reused" if dev_reference is not None else "built"
+        print(
+            f"dev_reference: type={ref_src}, n_cards={len(proxy_dev_ref)}",
+            flush=True,
+        )
     return proxy_dev_ref
 
 
@@ -564,21 +599,35 @@ def _pipeline_holdout_and_submit(
     with stage_timer("holdout", timings):
         if holdout_reference is not None:
             holdout_ref = holdout_reference
+            ref_kind = "holdout_reference_reused"
         elif use_vlm and ctx.vlm is not None:
             holdout_ref = build_vlm_proxy_reference(
                 ctx.holdout, ctx.vlm, ctx.vocabs, ctx.image_cache_dir
             )
+            ref_kind = "vlm_proxy"
         else:
             holdout_ref = build_llm_proxy_reference(
                 ctx.holdout, llm, ctx.vocabs, ctx.vocab_ranks
             )
+            ref_kind = "llm_text_proxy"
+        print(
+            f"holdout_eval: n_cards={len(ctx.holdout)}, "
+            f"reference={ref_kind}, extractor={best_extractor.name}",
+            flush=True,
+        )
         holdout_pred = best_extractor.predict(
             ctx.holdout, ctx.vocabs
         ).labels
         _, holdout_mean = per_slot_f1(holdout_ref, holdout_pred)
+        print(f"holdout_mean_f1: {holdout_mean:.4f}", flush=True)
     with stage_timer("error_analysis", timings):
         error_report = analyze_errors(
-            ctx.holdout, holdout_ref, holdout_pred, max_examples=5
+            ctx.holdout,
+            holdout_ref,
+            holdout_pred,
+            max_examples_per_slot=2,
+            max_examples_total=15,
+            vocabs=ctx.vocabs,
         )
     baseline = GazetteerExtractor()
     with stage_timer("test_submissions", timings):

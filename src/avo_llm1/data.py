@@ -339,3 +339,44 @@ def make_splits(
     assert not (set(dev["id"]) & set(fit["id"]))
     assert not (set(holdout["id"]) & set(fit["id"]))
     return fit, dev, holdout
+
+
+def print_split_report(
+    fit: pd.DataFrame,
+    dev: pd.DataFrame,
+    holdout: pd.DataFrame,
+    *,
+    seed: int,
+    dev_target: int,
+    holdout_target: int,
+) -> None:
+    """Печатает происхождение выборок fit/dev/holdout."""
+    print(
+        "split_report: ключ normalized_text_key, "
+        f"seed={seed}, цели dev>={dev_target} holdout>={holdout_target}",
+        flush=True,
+    )
+    print(
+        f"split_sizes: fit={len(fit)} dev={len(dev)} holdout={len(holdout)}",
+        flush=True,
+    )
+    overlap = set(dev["id"]) & set(holdout["id"])
+    print(f"split_disjoint_ids: {len(overlap) == 0}", flush=True)
+
+
+def print_manifest_sha_checks(manifest: list[dict[str, str]]) -> None:
+    """Печатает сверку SHA-256, только если задан DATA_MANIFEST."""
+    if not DATA_MANIFEST:
+        print(
+            "sha256_check: DATA_MANIFEST пуст — сверка не выполняется",
+            flush=True,
+        )
+        return
+    for row in manifest:
+        name = row["file"]
+        if name not in DATA_MANIFEST:
+            continue
+        expected = DATA_MANIFEST[name]
+        got = row["sha256"]
+        status = "совпал" if got == expected else "не совпал"
+        print(f"sha256_check {name}: {status}", flush=True)

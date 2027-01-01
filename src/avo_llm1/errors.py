@@ -7,6 +7,8 @@ from dataclasses import dataclass
 import pandas as pd
 
 from avo_llm1.evaluation import per_slot_f1
+from avo_llm1.grounding import value_has_text_evidence
+from avo_llm1.vocab import Vocabs, PROJECT_SYNONYMS
 
 Labels = dict[str, dict[str, list[str]]]
 
@@ -26,13 +28,16 @@ def analyze_errors(
     cards: pd.DataFrame,
     reference: Labels,
     prediction: Labels,
-    max_examples: int = 5,
+    max_examples_per_slot: int = 2,
+    max_examples_total: int = 15,
+    vocabs: Vocabs | None = None,
 ) -> dict[str, dict]:
     """Возвращает метрики и примеры ошибок по каждому из 11 слотов."""
     slot_scores, _ = per_slot_f1(reference, prediction)
     card_index = cards.set_index(cards["id"].astype(str))
 
     report: dict[str, dict] = {}
+    shown_total = 0
     for scores in slot_scores:
         slot = scores.slot
         examples: list[ErrorExample] = []
@@ -45,6 +50,10 @@ def analyze_errors(
             continue
 
         for card_id in sorted(reference.keys()):
+            if shown_total >= max_examples_total:
+                break
+            if len(examples) >= max_examples_per_slot:
+                break
             ref_set = set(reference.get(card_id, {}).get(slot, []))
             pred_set = set(prediction.get(card_id, {}).get(slot, []))
             missed = sorted(ref_set - pred_set)
@@ -52,28 +61,67 @@ def analyze_errors(
             if not missed and not extra:
                 continue
             title = ""
+            row = None
             if card_id in card_index.index:
-                title = str(card_index.loc[card_id]["title"])
-            reason = _guess_reason(missed, extra, card_index.loc[card_id]
-                                   if card_id in card_index.index else None)
+                row = card_index.loc[card_id]
+                title = str(row["title"])
+            reason = _guess_reason(
+                slot,
+                missed,
+                extra,
+                row,
+                vocabs,
+            )
             examples.append(
                 ErrorExample(card_id, title, missed, extra, reason)
             )
-            if len(examples) >= max_examples:
-                break
+            shown_total += 1
 
         report[slot] = {"metrics": scores, "examples": examples, "note": ""}
     return report
 
 
+def _value_in_text(
+    slot: str,
+    value: str,
+    title: str,
+    description: str,
+    vocabs: Vocabs | None,
+) -> bool:
+    """Проверяет, что значение (или синоним) есть в тексте карточки."""
+    if vocabs is not None:
+        if value_has_text_evidence(slot, value, title, description, vocabs):
+            return True
+    text = f"{title} {description}".lower().replace("ё", "е")
+    token = value.lower().replace("ё", "е")
+    if token and token in text:
+        return True
+    for alias, canonical in PROJECT_SYNONYMS.get(slot, {}).items():
+        if canonical != value:
+            continue
+        if alias.lower().replace("ё", "е") in text:
+            return True
+    return False
+
+
 def _guess_reason(
+    slot: str,
     missed: list[str],
     extra: list[str],
     row: pd.Series | None,
+    vocabs: Vocabs | None,
 ) -> str:
     """Краткая причина ошибки извлечения."""
+    if row is not None and missed:
+        title = str(row.get("title", ""))
+        description = str(row.get("description", ""))
+        for val in missed:
+            if _value_in_text(slot, val, title, description, vocabs):
+                return (
+                    "значение есть в тексте, извлекатель пропустил"
+                )
     if row is not None and str(row.get("photo_url", "")).strip() and missed:
-        return "возможно атрибут на фото (не проверено по изображению)"
+        return "возможно атрибут на фото (в тексте значения нет)"
     if missed and extra:
         return "неоднозначная формулировка или ошибка словаря (не установлено)"
     if missed:

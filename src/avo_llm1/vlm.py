@@ -10,7 +10,9 @@ import pandas as pd
 import torch
 from PIL import Image
 
+from avo_llm1.images import print_image_fetch_summary
 from avo_llm1.config import (
+    configure_hf_progress_bars,
     CARD_DESCRIPTION_MAX_CHARS,
     CARD_TITLE_MAX_CHARS,
     SLOTS,
@@ -81,6 +83,7 @@ class LocalVLM:
         """Служебная функция `_ensure_loaded`."""
         if self._model is not None:
             return
+        configure_hf_progress_bars()
         from transformers import AutoProcessor, Qwen2VLForConditionalGeneration
 
         device = self._resolve_device()
@@ -364,6 +367,7 @@ def _vlm_label_cards(vlm: LocalVLM,
         f"oom_text_only={vlm.stats.oom_text_only}",
         flush=True,
     )
+    print_image_fetch_summary(f"vlm_{purpose}", vlm_text_only_note=True)
     return result
 
 

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import time
+from collections import Counter
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pandas as pd
@@ -12,6 +14,114 @@ from PIL import Image
 
 IMAGE_DOWNLOAD_TIMEOUT = 12
 IMAGE_MAX_BYTES = 8_000_000
+
+# Статистика текущей ячейки (сбрасывается через reset_image_fetch_stats).
+_CURRENT_STATS: ImagePrefetchStats | None = None
+
+
+@dataclass
+class ImagePrefetchStats:
+    """Сводка загрузки фото за один проход prefetch."""
+
+    cards_total: int = 0
+    url_nonempty: int = 0
+    url_empty: int = 0
+    loaded_ok: int = 0
+    failed: int = 0
+    error_counts: Counter[str] = field(default_factory=Counter)
+    example_failures: list[tuple[str, str]] = field(default_factory=list)
+    text_only_cards: int = 0
+
+    def record_failure(self, url: str, kind: str) -> None:
+        """Учитывает сбой загрузки."""
+        self.failed += 1
+        self.error_counts[kind] += 1
+        if len(self.example_failures) < 3:
+            self.example_failures.append((url[:120], kind))
+
+    def finish_card(self, had_url: bool, path: Path | None) -> None:
+        """Завершает учёт карточки."""
+        self.cards_total += 1
+        if not had_url:
+            self.url_empty += 1
+            self.text_only_cards += 1
+            return
+        self.url_nonempty += 1
+        if path is not None:
+            self.loaded_ok += 1
+        else:
+            self.text_only_cards += 1
+
+
+def reset_image_fetch_stats() -> ImagePrefetchStats:
+    """Сбрасывает счётчики перед новой ячейкой с загрузкой фото."""
+    global _CURRENT_STATS
+    _CURRENT_STATS = ImagePrefetchStats()
+    return _CURRENT_STATS
+
+
+def current_image_fetch_stats() -> ImagePrefetchStats | None:
+    """Текущая сводка (после prefetch)."""
+    return _CURRENT_STATS
+
+
+def _classify_fetch_error(
+    exc: BaseException,
+    response: requests.Response | None,
+) -> str:
+    """Классифицирует ошибку HTTP/SSL/формата."""
+    if type(exc).__name__ == "SSLError":
+        return "ssl"
+    if isinstance(exc, requests.HTTPError) and response is not None:
+        code = response.status_code
+        if code == 404:
+            return "http_404"
+        if code == 403:
+            return "http_403"
+        if code == 424:
+            return "http_424"
+        return f"http_{code}"
+    if isinstance(exc, requests.HTTPError):
+        return "http_other"
+    if isinstance(exc, ValueError):
+        text = str(exc).lower()
+        if "изображен" in text or "image" in text or "слишком большой" in text:
+            return "not_image"
+        return "other"
+    if isinstance(exc, requests.RequestException):
+        return "network"
+    return "other"
+
+
+def print_image_fetch_summary(
+    label: str,
+    *,
+    vlm_text_only_note: bool = True,
+) -> None:
+    """Печатает сводку загрузки фото в конце ячейки."""
+    stats = _CURRENT_STATS
+    if stats is None:
+        print(f"{label}: image_fetch_stats не инициализированы", flush=True)
+        return
+    err_parts = [
+        f"{k}={v}" for k, v in sorted(stats.error_counts.items())
+    ]
+    err_str = ", ".join(err_parts) if err_parts else "нет"
+    print(
+        f"{label}: cards={stats.cards_total}, "
+        f"url_nonempty={stats.url_nonempty}, url_empty={stats.url_empty}, "
+        f"photo_loaded={stats.loaded_ok}, photo_failed={stats.failed}, "
+        f"errors_by_type: {err_str}",
+        flush=True,
+    )
+    if vlm_text_only_note:
+        print(
+            f"{label}: без фото, только по тексту: "
+            f"{stats.text_only_cards} карточек",
+            flush=True,
+        )
+    for url, kind in stats.example_failures:
+        print(f"{label}: пример сбоя ({kind}): {url}", flush=True)
 
 
 def photo_url_nonempty(value: object) -> bool:
@@ -52,8 +162,10 @@ def fetch_image_cached(
     target = _cache_path(cache_dir, text)
     if target.is_file() and target.stat().st_size > 0:
         return target
+    response: requests.Response | None = None
     try:
         resp = requests.get(text, timeout=timeout, stream=True)
+        response = resp
         resp.raise_for_status()
         data = bytearray()
         for chunk in resp.iter_content(chunk_size=65536):
@@ -71,7 +183,12 @@ def fetch_image_cached(
     except (OSError, ValueError, requests.RequestException) as exc:
         if target.is_file():
             target.unlink(missing_ok=True)
-        print(f"image_fetch_failed: {text[:80]} ({exc})", flush=True)
+        resp = response
+        if isinstance(exc, requests.HTTPError) and exc.response is not None:
+            resp = exc.response
+        kind = _classify_fetch_error(exc, resp)
+        if _CURRENT_STATS is not None:
+            _CURRENT_STATS.record_failure(text, kind)
         return None
 
 
@@ -82,8 +199,7 @@ def load_rgb_image(path: Path | None) -> Image.Image | None:
     try:
         with Image.open(path) as img:
             return img.convert("RGB")
-    except OSError as exc:
-        print(f"image_open_failed: {path} ({exc})", flush=True)
+    except OSError:
         return None
 
 
@@ -117,12 +233,18 @@ def prefetch_images(
     progress_every: int = 50,
 ) -> dict[str, Path | None]:
     """Предзагрузка фото для набора карточек: id -> путь или None."""
+    stats = _CURRENT_STATS
+    if stats is None:
+        stats = reset_image_fetch_stats()
     mapping: dict[str, Path | None] = {}
     rows = list(cards.iterrows())
     for idx, (_, row) in enumerate(rows):
         cid = str(row["id"])
         url = str(row.get("photo_url", ""))
-        mapping[cid] = fetch_image_cached(url, cache_dir)
+        had_url = photo_url_nonempty(url)
+        path = fetch_image_cached(url, cache_dir)
+        mapping[cid] = path
+        stats.finish_card(had_url, path)
         if (idx + 1) % progress_every == 0 or idx + 1 == len(rows):
             print(
                 f"image_prefetch {idx + 1}/{len(rows)}",

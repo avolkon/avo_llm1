@@ -13,19 +13,33 @@ from avo_llm1.vocab import Vocabs, normalize_prediction
 
 Labels = dict[str, dict[str, list[str]]]
 
-# Узкие regex-слоты с высокой точностью; не используются для выбора baseline.
 HIGH_PRECISION_RULE_SLOTS = ("size", "length", "heel")
 
-REFERENCE_LIMITATION = (
-    "Эталон dev/holdout — VLM (фото+текст) с клиппингом по vocabs.json. "
-    "Это прокси разметки скрытого test (vision-LLM), не золото. "
-    "Текстовый прокси (LLM+grounding) остаётся для сравнения в §6."
+REFERENCE_VLM_NOTE = (
+    "Эталон: VLM по photo_url (при сбое фото — только текст), значения из "
+    "vocabs.json. Прокси скрытой разметки test (vision-LLM организаторов)."
 )
 
-TEXT_REFERENCE_LIMITATION = (
-    "Текстовый эталон: LLM+grounding только по title/description. "
-    "Завышает газетир относительно LB; см. VLM-эталон."
+REFERENCE_TEXT_NOTE = (
+    "Текстовый эталон: LLM по title/description + grounding по тексту, "
+    "опционально ∪ regex на слотах size/length/heel."
 )
+
+
+def print_reference_info(kind: str) -> None:
+    """Печатает факты об эталоне (без интерпретации метрик)."""
+    if kind == "vlm":
+        print(REFERENCE_VLM_NOTE, flush=True)
+    elif kind == "text":
+        print(REFERENCE_TEXT_NOTE, flush=True)
+        print(GROUNDING_RULE_NOTE, flush=True)
+    else:
+        print(f"reference_kind={kind}", flush=True)
+
+
+# Совместимость с конвейером
+REFERENCE_LIMITATION = REFERENCE_VLM_NOTE
+TEXT_REFERENCE_LIMITATION = REFERENCE_TEXT_NOTE
 
 
 def build_vlm_proxy_reference(

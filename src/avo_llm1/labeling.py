@@ -237,7 +237,7 @@ def score_labeling_methods(
     reference: Labels,
     method_labels: dict[str, Labels],
     *,
-    skip_methods: tuple[str, ...] = ("llm",),
+    skip_methods: tuple[str, ...] = (),
 ) -> list[dict]:
     """Сравнивает способы разметки с эталоном на тех же id."""
     from avo_llm1.evaluation import per_slot_f1

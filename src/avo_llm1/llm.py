@@ -11,6 +11,7 @@ from avo_llm1.config import (
     LLM_BATCH_SIZE,
     LLM_PROGRESS_EVERY,
 )
+from avo_llm1.config import configure_hf_progress_bars
 from avo_llm1.devices import pick_llm_device, release_cuda_memory
 from avo_llm1.labeling import label_gazetteer
 from avo_llm1.vocab import Vocabs
@@ -26,6 +27,7 @@ class GenerationConfig:
     max_new_tokens: int = EXTRACT_MAX_NEW_TOKENS
     do_sample: bool = False
     temperature: float = 0.0
+    top_p: float = 1.0
 
 
 class LocalLLM:
@@ -62,6 +64,7 @@ class LocalLLM:
         """Служебная функция `_ensure_loaded`."""
         if self._pipeline is not None:
             return
+        configure_hf_progress_bars()
         import torch
         from transformers import pipeline
 
@@ -97,20 +100,26 @@ class LocalLLM:
             new_tokens,
             self.gen_config.do_sample,
             self.gen_config.temperature,
+            self.gen_config.top_p,
         )
 
     def _run_batch(self, batch: list[str], new_tokens: int) -> list[str]:
         """Служебная функция `_run_batch`."""
         self._ensure_loaded()
         assert self._pipeline is not None
+        gen_kw: dict = {
+            "max_new_tokens": new_tokens,
+            "do_sample": self.gen_config.do_sample,
+            "temperature": self.gen_config.temperature,
+            "return_full_text": False,
+            "padding": True,
+        }
+        if self.gen_config.do_sample:
+            gen_kw["top_p"] = self.gen_config.top_p
         outputs = self._pipeline(
             batch,
             batch_size=len(batch),
-            max_new_tokens=new_tokens,
-            do_sample=self.gen_config.do_sample,
-            temperature=self.gen_config.temperature,
-            return_full_text=False,
-            padding=True,
+            **gen_kw,
         )
         texts: list[str] = []
         for item in outputs:

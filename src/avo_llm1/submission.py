@@ -78,6 +78,45 @@ def check_submission(
             validate_prediction(pred, vocabs)
 
 
+def print_submission_check_report(
+    path: Path,
+    frame: pd.DataFrame,
+    test: pd.DataFrame,
+    vocabs: Vocabs,
+) -> None:
+    """Печатает факты успешной проверки сабмита."""
+    n_rows = len(frame)
+    n_test = len(test)
+    ids_match = frame["id"].astype(str).tolist() == test["id"].astype(
+        str
+    ).tolist()
+    json_ok = True
+    vocab_ok = True
+    for _, row in frame.iterrows():
+        pred = {slot: parse_slot_cell(row[slot]) for slot in SLOTS}
+        try:
+            validate_prediction(pred, vocabs)
+        except ValueError:
+            vocab_ok = False
+            break
+        for slot in SLOTS:
+            raw = row[slot]
+            if not isinstance(raw, str):
+                json_ok = False
+                break
+            try:
+                json.loads(raw)
+            except json.JSONDecodeError:
+                json_ok = False
+                break
+    print(
+        f"check_submission {path.name}: rows={n_rows}, test_rows={n_test}, "
+        f"id_order_match={ids_match}, "
+        f"all_values_in_vocab={vocab_ok}, json_cells_parseable={json_ok}",
+        flush=True,
+    )
+
+
 def score_against_reference_csv(
     reference_csv: Path,
     submission_csv: Path,
