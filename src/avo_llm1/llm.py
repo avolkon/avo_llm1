@@ -49,6 +49,14 @@ class LocalLLM:
     def set_card_ids(self, card_ids: list[str]) -> None:
         self._pending_ids = card_ids
 
+    def unload(self) -> None:
+        self._pipeline = None
+        self._tokenizer = None
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
     def _ensure_loaded(self) -> None:
         if self._pipeline is not None:
             return

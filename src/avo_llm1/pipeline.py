@@ -31,6 +31,7 @@ from avo_llm1.extractors import (
     HybridExtractor,
     LLMExtractor,
     TfidfLogRegExtractor,
+    VLMExtractor,
 )
 from avo_llm1.labeling import (
     LabelingStats,
@@ -38,7 +39,13 @@ from avo_llm1.labeling import (
 )
 from avo_llm1.llm import GazetteerLLM, GenerationConfig, LocalLLM
 from avo_llm1.prompts import vocab_ranks_from_train
-from avo_llm1.reference import REFERENCE_LIMITATION, build_llm_proxy_reference
+from avo_llm1.reference import (
+    REFERENCE_LIMITATION,
+    TEXT_REFERENCE_LIMITATION,
+    build_llm_proxy_reference,
+    build_vlm_proxy_reference,
+)
+from avo_llm1.vlm import LocalVLM, make_vlm
 from avo_llm1.submission import (
     build_submission,
     check_submission,
@@ -181,9 +188,12 @@ def run(
     dev_reference: Labels | None = None,
     holdout_reference: Labels | None = None,
     fast_mode: bool = False,
+    use_vlm: bool = True,
+    shared_vlm=None,
 ) -> PipelineResult:
     """Выполняет конвейер и сохраняет сабмиты и отчёты."""
     output_dir.mkdir(parents=True, exist_ok=True)
+    image_cache_dir = output_dir / "image_cache"
     timings: dict[str, float] = {}
     if dev_size is None:
         dev_size = DEV_SIZE_FAST if fast_mode else DEV_SIZE
@@ -247,14 +257,34 @@ def run(
         if len(few_shot) >= 2:
             break
 
+    vlm = shared_vlm
+    if use_vlm and vlm is None:
+        vlm = make_vlm(
+            use_gpu=use_llm and not fast_mode,
+            vocabs=bundle.vocabs,
+            cards_by_id=cards_by_id,
+        )
+
     with stage_timer("dev_reference", timings):
-        if dev_reference is None:
+        if dev_reference is not None:
+            proxy_dev_ref = dev_reference
+            print("stage dev_reference: reused", flush=True)
+        elif use_vlm and vlm is not None:
+            if isinstance(llm, LocalLLM):
+                llm.unload()
+            proxy_dev_ref = build_vlm_proxy_reference(
+                dev, vlm, bundle.vocabs, image_cache_dir
+            )
+            print(REFERENCE_LIMITATION, flush=True)
+        else:
             proxy_dev_ref = build_llm_proxy_reference(
                 dev, llm, bundle.vocabs, vocab_ranks
             )
-        else:
-            proxy_dev_ref = dev_reference
-            print("stage dev_reference: reused", flush=True)
+            print(REFERENCE_LIMITATION, flush=True)
+
+    vlm_extractor: VLMExtractor | None = None
+    if use_vlm and vlm is not None:
+        vlm_extractor = VLMExtractor(vlm, image_cache_dir)
 
     baseline = GazetteerExtractor()
     llm_prompt_winner: int | None = None
@@ -262,6 +292,8 @@ def run(
     generation_compare_log: list[dict] = []
 
     with stage_timer("llm_prompt_compare_dev", timings):
+        if isinstance(llm, LocalLLM):
+            llm._ensure_loaded()
         if use_llm or hasattr(llm, "model_name"):
             styles = (
                 (1, None),
@@ -313,6 +345,8 @@ def run(
     candidates: list[BaseExtractor] = [baseline, clf]
     if llm_winner is not None:
         candidates.insert(1, llm_winner)
+    if vlm_extractor is not None:
+        candidates.insert(0, vlm_extractor)
 
     dev_scores: dict[str, float] = dict(dev_scores_llm)
     with stage_timer("extractor_dev_eval", timings):
@@ -371,12 +405,16 @@ def run(
     best_extractor = next(x for x in candidates if x.name == best_name)
 
     with stage_timer("holdout", timings):
-        if holdout_reference is None:
+        if holdout_reference is not None:
+            holdout_ref = holdout_reference
+        elif use_vlm and vlm is not None:
+            holdout_ref = build_vlm_proxy_reference(
+                holdout, vlm, bundle.vocabs, image_cache_dir
+            )
+        else:
             holdout_ref = build_llm_proxy_reference(
                 holdout, llm, bundle.vocabs, vocab_ranks
             )
-        else:
-            holdout_ref = holdout_reference
         holdout_pred = best_extractor.predict(
             holdout, bundle.vocabs
         ).labels
@@ -422,7 +460,10 @@ def run(
     total = sum(timings.values())
     timings["total_pipeline"] = total
     print(f"stage total_pipeline: {total:.1f}s", flush=True)
-    print(REFERENCE_LIMITATION, flush=True)
+    if vlm is not None and hasattr(vlm, "unload"):
+        vlm.unload()
+    if isinstance(llm, LocalLLM):
+        llm.unload()
 
     result = PipelineResult(
         chosen_extractor=best_name,

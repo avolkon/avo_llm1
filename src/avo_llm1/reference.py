@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pandas as pd
 
 from avo_llm1.config import SLOTS
@@ -15,13 +17,32 @@ Labels = dict[str, dict[str, list[str]]]
 HIGH_PRECISION_RULE_SLOTS = ("size", "length", "heel")
 
 REFERENCE_LIMITATION = (
-    "Эталон dev/holdout — LLM с жёстким правилом «нет в тексте → []», "
-    "фильтр grounding по тексту и типу товара, плюс regex для "
-    "size/length/heel. Газетир на этом эталоне ~0,67, на лидерборде "
-    "(vision-LLM по фото+тексту) ~0,31 — прокси завышает текстовые "
-    "методы и почти не отделяет LLM от газетира. LB — единственная "
-    "честная сверка."
+    "Эталон dev/holdout — VLM (фото+текст) с клиппингом по vocabs.json. "
+    "Это прокси разметки скрытого test (vision-LLM), не золото. "
+    "Текстовый прокси (LLM+grounding) остаётся для сравнения в §6."
 )
+
+TEXT_REFERENCE_LIMITATION = (
+    "Текстовый эталон: LLM+grounding только по title/description. "
+    "Завышает газетир относительно LB; см. VLM-эталон."
+)
+
+
+def build_vlm_proxy_reference(
+    cards: pd.DataFrame,
+    vlm,
+    vocabs: Vocabs,
+    cache_dir: Path,
+) -> Labels:
+    """Прокси-эталон: VLM по фото и тексту, значения из vocabs."""
+    return vlm.label_cards(
+        cards,
+        vocabs,
+        cache_dir,
+        reference_mode=True,
+        purpose="reference",
+        prompt_id="vlm_reference",
+    )
 
 
 def build_llm_proxy_reference(

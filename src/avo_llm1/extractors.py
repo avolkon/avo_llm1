@@ -6,6 +6,7 @@ import json
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -297,6 +298,36 @@ class TfidfLogRegExtractor(BaseExtractor):
                 )[slot]
         if apply_grounding:
             labels = ground_labels(labels, cards, vocabs)
+        return ExtractorResult(labels, time.perf_counter() - t0)
+
+
+class VLMExtractor(BaseExtractor):
+    """Атрибуты по фото + тексту (vision-language модель)."""
+
+    name = "vlm_photo_text"
+
+    def __init__(self, vlm, image_cache: Path, *, reference_mode: bool = False) -> None:
+        self.vlm = vlm
+        self.image_cache = image_cache
+        self.reference_mode = reference_mode
+
+    def predict(
+        self,
+        cards: pd.DataFrame,
+        vocabs: Vocabs,
+        *,
+        apply_grounding: bool = True,
+    ) -> ExtractorResult:
+        del apply_grounding
+        t0 = time.perf_counter()
+        labels = self.vlm.label_cards(
+            cards,
+            vocabs,
+            self.image_cache,
+            reference_mode=self.reference_mode,
+            purpose="extract",
+            prompt_id="vlm_extract",
+        )
         return ExtractorResult(labels, time.perf_counter() - t0)
 
 
