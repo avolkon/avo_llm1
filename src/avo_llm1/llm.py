@@ -11,6 +11,7 @@ from avo_llm1.config import (
     LLM_BATCH_SIZE,
     LLM_PROGRESS_EVERY,
 )
+from avo_llm1.devices import pick_llm_device, release_cuda_memory
 from avo_llm1.labeling import label_gazetteer
 from avo_llm1.vocab import Vocabs
 
@@ -52,10 +53,7 @@ class LocalLLM:
     def unload(self) -> None:
         self._pipeline = None
         self._tokenizer = None
-        import torch
-
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        release_cuda_memory()
 
     def _ensure_loaded(self) -> None:
         if self._pipeline is not None:
@@ -63,11 +61,14 @@ class LocalLLM:
         import torch
         from transformers import pipeline
 
-        device = self._device
-        if device is None:
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-        dtype = torch.float16 if device == "cuda" else torch.float32
-        device_arg = 0 if device == "cuda" else -1
+        device = self._device or pick_llm_device()
+        dtype = torch.float16 if device.startswith("cuda") else torch.float32
+        if device.startswith("cuda:"):
+            device_arg = int(device.split(":")[-1])
+        elif device == "cuda":
+            device_arg = 0
+        else:
+            device_arg = -1
         self._pipeline = pipeline(
             "text-generation",
             model=self.model_name,

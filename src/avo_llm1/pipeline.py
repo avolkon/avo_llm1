@@ -45,6 +45,7 @@ from avo_llm1.reference import (
     build_llm_proxy_reference,
     build_vlm_proxy_reference,
 )
+from avo_llm1.devices import cuda_count, pick_llm_device, pick_vlm_device
 from avo_llm1.vlm import LocalVLM, make_vlm
 from avo_llm1.submission import (
     build_submission,
@@ -270,7 +271,9 @@ def run(
             proxy_dev_ref = dev_reference
             print("stage dev_reference: reused", flush=True)
         elif use_vlm and vlm is not None:
-            if isinstance(llm, LocalLLM):
+            if isinstance(llm, LocalLLM) and (
+                cuda_count() < 2 or pick_llm_device() == pick_vlm_device()
+            ):
                 llm.unload()
             proxy_dev_ref = build_vlm_proxy_reference(
                 dev, vlm, bundle.vocabs, image_cache_dir

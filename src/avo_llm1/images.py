@@ -85,6 +85,29 @@ def load_rgb_image(path: Path | None) -> Image.Image | None:
         return None
 
 
+def resize_for_vlm(
+    image: Image.Image,
+    *,
+    max_edge: int,
+    scale: float = 1.0,
+) -> Image.Image:
+    """Уменьшает изображение с сохранением пропорций."""
+    if scale <= 0 or scale > 1.0:
+        scale = 1.0
+    width, height = image.size
+    long_side = max(width, height)
+    target = int(min(max_edge, long_side) * scale)
+    target = max(target, 64)
+    if long_side <= target and scale >= 1.0:
+        return image
+    ratio = target / long_side
+    new_size = (
+        max(1, int(width * ratio)),
+        max(1, int(height * ratio)),
+    )
+    return image.resize(new_size, Image.Resampling.BICUBIC)
+
+
 def prefetch_images(
     cards: pd.DataFrame,
     cache_dir: Path,

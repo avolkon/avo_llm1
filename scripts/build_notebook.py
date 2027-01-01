@@ -14,6 +14,7 @@ OUT = ROOT / "notebooks" / "avo_llm1.ipynb"
 
 MODULES_ORDER = [
     "config.py",
+    "devices.py",
     "evaluation.py",
     "kaggle_metric.py",
     "vocab.py",
@@ -144,6 +145,7 @@ def build() -> None:
             "§2.1: импорты",
             """from __future__ import annotations
 
+import gc
 import hashlib
 import json
 import os
@@ -307,7 +309,8 @@ vocab_ranks = vocab_ranks_from_train(bundle.train, bundle.vocabs)
 cards_by_id = {str(r['id']): r for r in bundle.train.to_dict('records')}
 use_gpu_llm = torch.cuda.is_available() and not FAST_MODE
 if use_gpu_llm:
-    llm = LocalLLM()
+    llm = LocalLLM(device=pick_llm_device())
+    print("llm_device", pick_llm_device(), "vlm_device", pick_vlm_device(), flush=True)
 else:
     llm = GazetteerLLM(bundle.vocabs, cards_by_id)
 mark_n = 200 if FAST_MODE else LABELING_FIT_SAMPLE_ROWS

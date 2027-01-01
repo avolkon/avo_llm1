@@ -3,22 +3,33 @@
 from __future__ import annotations
 
 import json
-import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pandas as pd
 import torch
+from PIL import Image
 
 from avo_llm1.config import (
+    CARD_DESCRIPTION_MAX_CHARS,
+    CARD_TITLE_MAX_CHARS,
     SLOTS,
-    VLM_BATCH_SIZE,
+    VLM_IMAGE_MAX_EDGE,
     VLM_MAX_NEW_TOKENS,
+    VLM_MAX_PIXELS,
+    VLM_MIN_PIXELS,
     VLM_MODEL,
+    VLM_OOM_SCALES,
     VLM_PROGRESS_EVERY,
     VLM_REVISION,
     VOCAB_PROMPT_TOP_N,
 )
-from avo_llm1.images import load_rgb_image, prefetch_images
+from avo_llm1.devices import (
+    cuda_mem_mib,
+    pick_vlm_device,
+    release_cuda_memory,
+)
+from avo_llm1.images import load_rgb_image, prefetch_images, resize_for_vlm
 from avo_llm1.labeling import label_gazetteer
 from avo_llm1.prompts import labeling_vocab_hint, vocab_ranks_from_train
 from avo_llm1.vocab import Vocabs, normalize_prediction
@@ -26,7 +37,270 @@ from avo_llm1.vocab import Vocabs, normalize_prediction
 Labels = dict[str, dict[str, list[str]]]
 
 
-def _parse_json_slots(raw: str, vocabs: Vocabs, fallback: dict[str, list[str]]) -> dict[str, list[str]]:
+@dataclass
+class VLMRuntimeStats:
+    """Счётчики OOM-повторов за прогон."""
+
+    oom_retries: int = 0
+    oom_smaller_image: int = 0
+    oom_text_only: int = 0
+
+
+class LocalVLM:
+    """Qwen2-VL-2B: фото + текст, кэш по (card_id, prompt_id, режим)."""
+
+    def __init__(
+        self,
+        model_name: str = VLM_MODEL,
+        revision: str = VLM_REVISION,
+        device: str | None = None,
+    ) -> None:
+        self.model_name = model_name
+        self.revision = revision
+        self.device = device
+        self._model = None
+        self._processor = None
+        self._cache: dict[tuple[str, str, bool], str] = {}
+        self.stats = VLMRuntimeStats()
+        self._smoke_done = False
+
+    def unload(self) -> None:
+        self._model = None
+        self._processor = None
+        release_cuda_memory()
+
+    def _resolve_device(self) -> str:
+        if self.device is not None:
+            return self.device
+        return pick_vlm_device()
+
+    def _ensure_loaded(self) -> None:
+        if self._model is not None:
+            return
+        from transformers import AutoProcessor, Qwen2VLForConditionalGeneration
+
+        device = self._resolve_device()
+        dtype = torch.float16 if device.startswith("cuda") else torch.float32
+        self._processor = AutoProcessor.from_pretrained(
+            self.model_name,
+            revision=self.revision,
+        )
+        image_proc = self._processor.image_processor
+        if image_proc is not None:
+            image_proc.min_pixels = VLM_MIN_PIXELS
+            image_proc.max_pixels = VLM_MAX_PIXELS
+        if device.startswith("cuda"):
+            self._model = Qwen2VLForConditionalGeneration.from_pretrained(
+                self.model_name,
+                revision=self.revision,
+                torch_dtype=dtype,
+                device_map={"": device},
+            )
+        else:
+            self._model = Qwen2VLForConditionalGeneration.from_pretrained(
+                self.model_name,
+                revision=self.revision,
+                torch_dtype=dtype,
+            )
+            self._model.to(device)
+        print(
+            f"vlm_loaded device={device} {cuda_mem_mib(device)}",
+            flush=True,
+        )
+
+    def run_smoke_test(
+        self,
+        cards: pd.DataFrame,
+        vocabs: Vocabs,
+        cache_dir: Path,
+    ) -> None:
+        """Одна генерация в начале прогона — ранняя проверка памяти."""
+        if self._smoke_done or cards.empty:
+            return
+        self._ensure_loaded()
+        row = cards.iloc[0]
+        paths = prefetch_images(cards.head(1), cache_dir)
+        cid = str(row["id"])
+        image = load_rgb_image(paths.get(cid))
+        if image is not None:
+            image = resize_for_vlm(
+                image, max_edge=VLM_IMAGE_MAX_EDGE, scale=1.0
+            )
+        ranks = vocab_ranks_from_train(cards, vocabs)
+        prompt = _build_prompt(
+            row,
+            vocabs,
+            ranks,
+            reference_mode=True,
+            has_image=image is not None,
+        )
+        try:
+            _ = self._generate_one(image, prompt, max_new_tokens=32)
+            print("vlm_smoke_test ok", cuda_mem_mib(self._resolve_device()), flush=True)
+        finally:
+            release_cuda_memory()
+        self._smoke_done = True
+
+    def _generate_one(
+        self,
+        image: Image.Image | None,
+        prompt: str,
+        *,
+        max_new_tokens: int,
+        scales: tuple[float, ...] = VLM_OOM_SCALES,
+    ) -> str:
+        self._ensure_loaded()
+        assert self._processor is not None and self._model is not None
+        last_err: Exception | None = None
+        attempts: list[tuple[Image.Image | None, float]] = []
+        if image is None:
+            attempts.append((None, 0.0))
+        else:
+            for scale in scales:
+                attempts.append((image, scale))
+            attempts.append((None, 0.0))
+
+        tried_text_only = False
+        for idx, (base_img, scale) in enumerate(attempts):
+            use_image = base_img
+            if base_img is not None:
+                use_image = resize_for_vlm(
+                    base_img,
+                    max_edge=VLM_IMAGE_MAX_EDGE,
+                    scale=scale,
+                )
+            if base_img is None and tried_text_only:
+                continue
+            if base_img is None:
+                tried_text_only = True
+            try:
+                return self._forward_generate(use_image, prompt, max_new_tokens)
+            except torch.cuda.OutOfMemoryError as exc:
+                last_err = exc
+                self.stats.oom_retries += 1
+                if base_img is None:
+                    self.stats.oom_text_only += 1
+                else:
+                    self.stats.oom_smaller_image += 1
+                print(
+                    f"vlm_oom_retry scale={scale} attempt={idx + 1}",
+                    flush=True,
+                )
+                release_cuda_memory()
+                continue
+
+        if last_err is not None:
+            raise RuntimeError(
+                "VLM OOM после всех повторов; см. vlm_oom_retry в логе"
+            ) from last_err
+        raise RuntimeError("VLM generate: пустой список попыток")
+
+    def _forward_generate(
+        self,
+        image: Image.Image | None,
+        prompt: str,
+        max_new_tokens: int,
+    ) -> str:
+        assert self._processor is not None and self._model is not None
+        content: list[dict[str, object]] = []
+        if image is not None:
+            content.append({"type": "image", "image": image})
+        content.append({"type": "text", "text": prompt})
+        messages = [{"role": "user", "content": content}]
+        text = self._processor.apply_chat_template(
+            messages,
+            tokenize=False,
+            add_generation_prompt=True,
+        )
+        inputs = self._processor(
+            text=[text],
+            images=[image] if image is not None else None,
+            padding=True,
+            return_tensors="pt",
+        )
+        device = self._model.device
+        inputs = inputs.to(device)
+        try:
+            with torch.inference_mode():
+                ids = self._model.generate(
+                    **inputs,
+                    max_new_tokens=max_new_tokens,
+                    do_sample=False,
+                )
+            trimmed = ids[:, inputs.input_ids.shape[1]:]
+            out = self._processor.batch_decode(
+                trimmed,
+                skip_special_tokens=True,
+                clean_up_tokenization_spaces=False,
+            )
+            return str(out[0])
+        finally:
+            del inputs
+            release_cuda_memory()
+
+    def label_cards(
+        self,
+        cards: pd.DataFrame,
+        vocabs: Vocabs,
+        cache_dir: Path,
+        *,
+        reference_mode: bool = False,
+        purpose: str = "vlm",
+        prompt_id: str = "default",
+    ) -> Labels:
+        if not cards.empty:
+            self.run_smoke_test(cards, vocabs, cache_dir)
+        ranks = vocab_ranks_from_train(cards, vocabs)
+        paths = prefetch_images(cards, cache_dir)
+        fallback_all = label_gazetteer(cards, vocabs)
+        result: Labels = {}
+        total = len(cards)
+        for idx, (_, row) in enumerate(cards.iterrows()):
+            cid = str(row["id"])
+            key = (cid, prompt_id, reference_mode)
+            if key in self._cache:
+                raw = self._cache[key]
+            else:
+                path = paths.get(cid)
+                base_image = load_rgb_image(path)
+                prompt = _build_prompt(
+                    row,
+                    vocabs,
+                    ranks,
+                    reference_mode=reference_mode,
+                    has_image=base_image is not None,
+                )
+                raw = self._generate_one(
+                    base_image,
+                    prompt,
+                    max_new_tokens=VLM_MAX_NEW_TOKENS,
+                )
+                self._cache[key] = raw
+            result[cid] = _parse_json_slots(
+                raw,
+                vocabs,
+                fallback_all.get(cid, {s: [] for s in SLOTS}),
+            )
+            if (idx + 1) % VLM_PROGRESS_EVERY == 0 or idx + 1 == total:
+                print(
+                    f"vlm {purpose} progress {idx + 1}/{total}",
+                    flush=True,
+                )
+        print(
+            "vlm_stats",
+            f"oom_retries={self.stats.oom_retries}",
+            f"oom_smaller_image={self.stats.oom_smaller_image}",
+            f"oom_text_only={self.stats.oom_text_only}",
+            flush=True,
+        )
+        return result
+
+
+def _parse_json_slots(
+    raw: str,
+    vocabs: Vocabs,
+    fallback: dict[str, list[str]],
+) -> dict[str, list[str]]:
     try:
         start = raw.find("{")
         end = raw.rfind("}")
@@ -60,11 +334,13 @@ def _build_prompt(
         if reference_mode
         else "Не выдумывай: пустой слот = [].\n"
     )
+    title = str(row.get("title", ""))[:CARD_TITLE_MAX_CHARS]
+    description = str(row.get("description", ""))[:CARD_DESCRIPTION_MAX_CHARS]
     return (
         f"{media}{strict}"
         "Верни один JSON-объект со всеми слотами "
         f"{list(SLOTS)}. Словарь: {json.dumps(hint, ensure_ascii=False)}\n"
-        f"title: {row['title']}\ndescription: {row['description']}\n"
+        f"title: {title}\ndescription: {description}\n"
     )
 
 
@@ -72,9 +348,13 @@ class StubVLM:
     """Заглушка без GPU: текстовый газетир (FAST_MODE)."""
 
     name = "stub_vlm"
+    stats = VLMRuntimeStats()
 
     def unload(self) -> None:
         pass
+
+    def run_smoke_test(self, cards: pd.DataFrame, vocabs: Vocabs, cache_dir: Path) -> None:
+        del cards, vocabs, cache_dir
 
     def label_cards(
         self,
@@ -90,142 +370,15 @@ class StubVLM:
         return label_gazetteer(cards, vocabs)
 
 
-class LocalVLM:
-    """Qwen2-VL-2B: фото + текст, кэш по (card_id, prompt_id, режим)."""
-
-    def __init__(
-        self,
-        model_name: str = VLM_MODEL,
-        revision: str = VLM_REVISION,
-        device: str | None = None,
-    ) -> None:
-        self.model_name = model_name
-        self.revision = revision
-        self._model = None
-        self._processor = None
-        self._device = device
-        self._cache: dict[tuple[str, str, bool], str] = {}
-
-    def unload(self) -> None:
-        self._model = None
-        self._processor = None
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-
-    def _ensure_loaded(self) -> None:
-        if self._model is not None:
-            return
-        from transformers import AutoProcessor, Qwen2VLForConditionalGeneration
-
-        device = self._device
-        if device is None:
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-        dtype = torch.float16 if device.startswith("cuda") else torch.float32
-        self._processor = AutoProcessor.from_pretrained(
-            self.model_name,
-            revision=self.revision,
-        )
-        self._model = Qwen2VLForConditionalGeneration.from_pretrained(
-            self.model_name,
-            revision=self.revision,
-            torch_dtype=dtype,
-            device_map="auto" if device.startswith("cuda") else None,
-        )
-        if not device.startswith("cuda"):
-            self._model.to(device)
-
-    def _generate_one(
-        self,
-        image,
-        prompt: str,
-        max_new_tokens: int,
-    ) -> str:
-        self._ensure_loaded()
-        assert self._processor is not None and self._model is not None
-        content = []
-        if image is not None:
-            content.append({"type": "image", "image": image})
-        content.append({"type": "text", "text": prompt})
-        messages = [{"role": "user", "content": content}]
-        text = self._processor.apply_chat_template(
-            messages,
-            tokenize=False,
-            add_generation_prompt=True,
-        )
-        inputs = self._processor(
-            text=[text],
-            images=[image] if image is not None else None,
-            padding=True,
-            return_tensors="pt",
-        )
-        inputs = inputs.to(self._model.device)
-        with torch.no_grad():
-            ids = self._model.generate(
-                **inputs,
-                max_new_tokens=max_new_tokens,
-                do_sample=False,
-            )
-        trimmed = ids[:, inputs.input_ids.shape[1]:]
-        out = self._processor.batch_decode(
-            trimmed,
-            skip_special_tokens=True,
-            clean_up_tokenization_spaces=False,
-        )
-        return str(out[0])
-
-    def label_cards(
-        self,
-        cards: pd.DataFrame,
-        vocabs: Vocabs,
-        cache_dir: Path,
-        *,
-        reference_mode: bool = False,
-        purpose: str = "vlm",
-        prompt_id: str = "default",
-    ) -> Labels:
-        ranks = vocab_ranks_from_train(cards, vocabs)
-        paths = prefetch_images(cards, cache_dir)
-        fallback_all = label_gazetteer(cards, vocabs)
-        result: Labels = {}
-        card_ids = [str(row["id"]) for _, row in cards.iterrows()]
-        total = len(card_ids)
-        for idx, (_, row) in enumerate(cards.iterrows()):
-            cid = str(row["id"])
-            key = (cid, prompt_id, reference_mode)
-            if key in self._cache:
-                raw = self._cache[key]
-            else:
-                path = paths.get(cid)
-                image = load_rgb_image(path)
-                prompt = _build_prompt(
-                    row,
-                    vocabs,
-                    ranks,
-                    reference_mode=reference_mode,
-                    has_image=image is not None,
-                )
-                raw = self._generate_one(
-                    image,
-                    prompt,
-                    VLM_MAX_NEW_TOKENS,
-                )
-                self._cache[key] = raw
-            result[cid] = _parse_json_slots(
-                raw,
-                vocabs,
-                fallback_all.get(cid, {s: [] for s in SLOTS}),
-            )
-            if (idx + 1) % VLM_PROGRESS_EVERY == 0 or idx + 1 == total:
-                print(
-                    f"vlm {purpose} progress {idx + 1}/{total}",
-                    flush=True,
-                )
-        return result
-
-
-def make_vlm(*, use_gpu: bool, vocabs: Vocabs, cards_by_id: dict) -> StubVLM | LocalVLM:
+def make_vlm(
+    *,
+    use_gpu: bool,
+    vocabs: Vocabs,
+    cards_by_id: dict,
+    device: str | None = None,
+) -> StubVLM | LocalVLM:
     """Фабрика: GPU — LocalVLM, иначе заглушка."""
     del vocabs, cards_by_id
     if use_gpu and torch.cuda.is_available():
-        return LocalVLM()
+        return LocalVLM(device=device or pick_vlm_device())
     return StubVLM()
