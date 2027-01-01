@@ -18,6 +18,7 @@ from avo_llm1.config import (
     HOLDOUT_SIZE_FAST,
     LABELING_FIT_SAMPLE_ROWS,
     EXTRACT_MAX_NEW_TOKENS,
+    GROUND_TEST_PREDICTIONS,
     SEED,
     SLOTS,
 )
@@ -388,7 +389,16 @@ def run(
 
     with stage_timer("test_submissions", timings):
         baseline_labels = baseline.predict(bundle.test, bundle.vocabs).labels
-        final_labels = best_extractor.predict(bundle.test, bundle.vocabs).labels
+        final_labels = best_extractor.predict(
+            bundle.test,
+            bundle.vocabs,
+            apply_grounding=GROUND_TEST_PREDICTIONS,
+        ).labels
+        print(
+            "test_submissions apply_grounding=",
+            GROUND_TEST_PREDICTIONS,
+            flush=True,
+        )
         baseline_sub = build_submission(bundle.test, baseline_labels)
         final_sub = build_submission(bundle.test, final_labels)
 

@@ -1,37 +1,13 @@
-"""Эталонная метрика соревнования (копия для тестов до загрузки данных)."""
+"""Реэкспорт метрики соревнования для тестов."""
 
-from __future__ import annotations
+from avo_llm1.kaggle_metric import score, _parse_cell  # noqa: F401
+from avo_llm1.config import SLOTS
 
-import json
-
-
-SLOTS = [
-    "colors",
-    "materials",
-    "length",
-    "size",
-    "category",
-    "pattern",
-    "occasion",
-    "season",
-    "brand",
-    "heel",
-    "fit",
-]
+import pandas as pd
 
 
-def _parse_cell(value: str) -> set[str]:
-    if value is None:
-        return set()
-    text = str(value).strip()
-    if not text:
-        return set()
-    data = json.loads(text)
-    return set(str(x) for x in data)
-
-
-def score(solution, submission, row_id_column_name: str = "id") -> float:
-    """Mean per-slot set micro-F1 (как в описании соревнования)."""
+def score_row_aligned_iloc(solution: pd.DataFrame, submission: pd.DataFrame) -> float:
+    """Сравнение по номеру строки без id (для регрессионных тестов)."""
     slot_scores: list[float] = []
     for slot in SLOTS:
         tp = fp = fn = 0
@@ -42,6 +18,6 @@ def score(solution, submission, row_id_column_name: str = "id") -> float:
             fp += len(pred - gold)
             fn += len(gold - pred)
         denom = 2 * tp + fp + fn
-        f1 = (2 * tp / denom) if denom else 0.0
+        f1 = (2.0 * tp / denom) if denom else 0.0
         slot_scores.append(f1)
     return sum(slot_scores) / len(slot_scores)

@@ -126,6 +126,6 @@ def test_notebook_executes_fast_mode(tmp_path: Path):
 
     elapsed = time.perf_counter() - started
     assert (work / "artifacts" / "submission.csv").is_file()
-    assert (work / "submission_baseline.csv").is_file()
+    assert (work / "artifacts" / "submission_baseline.csv").is_file()
     assert elapsed < 600
     print(f"notebook_fast_execute_seconds={elapsed:.2f}")

@@ -8,7 +8,7 @@ from pathlib import Path
 import pandas as pd
 
 from avo_llm1.config import SLOTS
-from avo_llm1.evaluation import parse_slot_cell
+from avo_llm1.evaluation import official_metric_score, parse_slot_cell
 from avo_llm1.vocab import Vocabs, validate_prediction
 
 Labels = dict[str, dict[str, list[str]]]
@@ -57,9 +57,16 @@ def check_submission(
         raise ValueError("неверный набор столбцов сабмита")
 
     if test is not None:
+        expected_ids = test["id"].astype(str).tolist()
         if len(frame) != len(test):
             raise ValueError("число строк сабмита не совпадает с test.csv")
-        if set(frame["id"]) != set(test["id"].astype(str)):
+        got_ids = frame["id"].astype(str).tolist()
+        if got_ids != expected_ids:
+            raise ValueError(
+                "порядок id не совпадает с test.csv (сабмит нужно строить "
+                "в порядке строк test без перестановки)"
+            )
+        if set(got_ids) != set(expected_ids):
             raise ValueError("множество id не совпадает с test.csv")
     if frame["id"].duplicated().any():
         raise ValueError("в сабмите есть дубликаты id")
@@ -69,3 +76,13 @@ def check_submission(
         pred = {slot: parse_slot_cell(row[slot]) for slot in SLOTS}
         if vocabs is not None:
             validate_prediction(pred, vocabs)
+
+
+def score_against_reference_csv(
+    reference_csv: Path,
+    submission_csv: Path,
+) -> float:
+    """Официальная метрика на двух CSV в формате сабмита."""
+    ref = pd.read_csv(reference_csv, dtype={"id": str})
+    sub = pd.read_csv(submission_csv, dtype={"id": str})
+    return official_metric_score(ref, sub)

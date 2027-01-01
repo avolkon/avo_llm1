@@ -6,6 +6,8 @@ import json
 from dataclasses import dataclass
 from typing import Iterable
 
+import pandas as pd
+
 from avo_llm1.config import SLOTS
 
 CardId = str
@@ -89,24 +91,56 @@ def parse_slot_cell(raw: str) -> list[str]:
     return [str(x) for x in data]
 
 
+def labels_to_submission_frame(labels: Labels, slots: Iterable[str] = SLOTS) -> pd.DataFrame:
+    """Собирает DataFrame в формате sample_submission из словаря меток."""
+    rows = []
+    for card_id in sorted(labels):
+        entry: dict[str, str] = {"id": str(card_id)}
+        for slot in slots:
+            values = labels[card_id].get(slot, [])
+            entry[slot] = json.dumps(values, ensure_ascii=False)
+        rows.append(entry)
+    return pd.DataFrame(rows, columns=["id", *slots])
+
+
 def kaggle_style_score(
     solution_rows: list[dict[str, str]],
     submission_rows: list[dict[str, str]],
     slots: Iterable[str] = SLOTS,
 ) -> float:
     """Прокси метрики в стиле kaggle_metric.score (на CSV-строках)."""
-    if len(solution_rows) != len(submission_rows):
-        raise ValueError("число строк solution и submission не совпадает")
-
     ref: Labels = {}
     pred: Labels = {}
-    for sol, sub in zip(solution_rows, submission_rows):
+    for sol in solution_rows:
         card_id = str(sol["id"])
         ref[card_id] = {}
-        pred[card_id] = {}
         for slot in slots:
             ref[card_id][slot] = parse_slot_cell(sol.get(slot, "[]"))
+    for sub in submission_rows:
+        card_id = str(sub["id"])
+        pred[card_id] = {}
+        for slot in slots:
             pred[card_id][slot] = parse_slot_cell(sub.get(slot, "[]"))
 
     _, mean_f1 = per_slot_f1(ref, pred, slots=slots)
     return mean_f1
+
+
+def official_metric_score(
+    solution: pd.DataFrame,
+    submission: pd.DataFrame,
+) -> float:
+    """Считает метрику через kaggle_metric.score по id (как на платформе)."""
+    from avo_llm1.kaggle_metric import score
+
+    return float(score(solution, submission, row_id_column_name="id"))
+
+
+def slot_fill_rates(labels: Labels, slots: Iterable[str] = SLOTS) -> dict[str, float]:
+    """Доля карточек с хотя бы одним значением в слоте."""
+    n = len(labels) or 1
+    rates: dict[str, float] = {}
+    for slot in slots:
+        filled = sum(1 for cid in labels if labels[cid].get(slot))
+        rates[slot] = filled / n
+    return rates

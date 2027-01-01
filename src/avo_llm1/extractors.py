@@ -63,7 +63,14 @@ class GazetteerExtractor(BaseExtractor):
 
     name = "baseline_gazetteer"
 
-    def predict(self, cards: pd.DataFrame, vocabs: Vocabs) -> ExtractorResult:
+    def predict(
+        self,
+        cards: pd.DataFrame,
+        vocabs: Vocabs,
+        *,
+        apply_grounding: bool = True,
+    ) -> ExtractorResult:
+        del apply_grounding
         t0 = time.perf_counter()
         labels = label_gazetteer(cards, vocabs)
         return ExtractorResult(labels, time.perf_counter() - t0)
@@ -126,7 +133,13 @@ class LLMExtractor(BaseExtractor):
             f"title: {row['title']}\ndescription: {row['description']}\n"
         )
 
-    def predict(self, cards: pd.DataFrame, vocabs: Vocabs) -> ExtractorResult:
+    def predict(
+        self,
+        cards: pd.DataFrame,
+        vocabs: Vocabs,
+        *,
+        apply_grounding: bool = True,
+    ) -> ExtractorResult:
         t0 = time.perf_counter()
         ranks = self.vocab_ranks or vocab_ranks_from_train(cards, vocabs)
         card_ids = [str(row["id"]) for _, row in cards.iterrows()]
@@ -164,7 +177,8 @@ class LLMExtractor(BaseExtractor):
 
         for card_id in labels:
             labels[card_id] = normalize_prediction(labels[card_id], vocabs)
-        labels = ground_labels(labels, cards, vocabs)
+        if apply_grounding:
+            labels = ground_labels(labels, cards, vocabs)
         return ExtractorResult(labels, time.perf_counter() - t0)
 
 
@@ -235,7 +249,13 @@ class TfidfLogRegExtractor(BaseExtractor):
             self.models[slot] = estimator
             self.slot_values[slot] = active
 
-    def predict(self, cards: pd.DataFrame, vocabs: Vocabs) -> ExtractorResult:
+    def predict(
+        self,
+        cards: pd.DataFrame,
+        vocabs: Vocabs,
+        *,
+        apply_grounding: bool = True,
+    ) -> ExtractorResult:
         t0 = time.perf_counter()
         if self.vectorizer is None:
             raise RuntimeError("классификатор не обучен: вызовите fit")
@@ -275,7 +295,8 @@ class TfidfLogRegExtractor(BaseExtractor):
                 labels[card_id][slot] = normalize_prediction(
                     {slot: picked}, vocabs
                 )[slot]
-        labels = ground_labels(labels, cards, vocabs)
+        if apply_grounding:
+            labels = ground_labels(labels, cards, vocabs)
         return ExtractorResult(labels, time.perf_counter() - t0)
 
 
@@ -305,7 +326,13 @@ class HybridExtractor(BaseExtractor):
             seen.add(extractor.name)
             extractor.fit(fit_cards, fit_labels, vocabs)
 
-    def predict(self, cards: pd.DataFrame, vocabs: Vocabs) -> ExtractorResult:
+    def predict(
+        self,
+        cards: pd.DataFrame,
+        vocabs: Vocabs,
+        *,
+        apply_grounding: bool = True,
+    ) -> ExtractorResult:
         t0 = time.perf_counter()
         cache: dict[str, ExtractorResult] = {}
         labels: Labels = {
@@ -314,9 +341,14 @@ class HybridExtractor(BaseExtractor):
         }
         for slot, extractor in self.per_slot.items():
             if extractor.name not in cache:
-                cache[extractor.name] = extractor.predict(cards, vocabs)
+                cache[extractor.name] = extractor.predict(
+                    cards,
+                    vocabs,
+                    apply_grounding=apply_grounding,
+                )
             slot_labels = cache[extractor.name].labels
             for card_id in labels:
                 labels[card_id][slot] = slot_labels[card_id].get(slot, [])
-        labels = ground_labels(labels, cards, vocabs)
+        if apply_grounding:
+            labels = ground_labels(labels, cards, vocabs)
         return ExtractorResult(labels, time.perf_counter() - t0)

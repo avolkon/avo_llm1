@@ -15,6 +15,7 @@ OUT = ROOT / "notebooks" / "avo_llm1.ipynb"
 MODULES_ORDER = [
     "config.py",
     "evaluation.py",
+    "kaggle_metric.py",
     "vocab.py",
     "data.py",
     "eda.py",
@@ -347,12 +348,13 @@ display(pd.DataFrame(label_method_scores))
         md(
             "**§6.1.** Прокси mean F1 на dev против текстового эталона: "
             "**regex 0,176**, **газетир 0,669**, **combined 0,670**. "
-            "Газетир почти совпадает с эталоном — оба опираются только на "
-            "текст; скрытый test размечала **vision-LLM** (фото + текст), "
-            "поэтому локальный прокси не отделяет LLM от газетира и занижает "
-            "пользу моделей по фото. "
-            "**Решение:** выбор извлекателя дублируем проверкой на "
-            "**лидерборде Kaggle** после сабмитов."
+            "При подсчёте через **kaggle_metric.py** (JSON-ячейки CSV, "
+            "сопоставление по `id`) газетир даёт тот же порядок величин. "
+            "Скрытый test размечала **vision-LLM** (фото + текст); прокси "
+            "только по тексту, поэтому dev **0,67** не предсказывает LB "
+            "**~0,31** — это не баг формата, а другой эталон. "
+            "**Решение:** финал проверяем на **лидерборде**, а на test не "
+            "режем LLM grounding (см. §9.1)."
         ),
         code(
             "§7.1: прокси-F1 разметки на dev (те же id)",
@@ -372,22 +374,41 @@ print("mean per-slot F1 combined vs LLM-ref:", round(mean_proxy, 4))
             "**Решение:** конвейер и baseline оцениваем на том же "
             "`dev_reference`."
         ),
+        code(
+            "§7.2: сверка с kaggle_metric.py (CSV-формат)",
+            """ref_csv = build_submission(dev, dev_reference)
+gaz_csv = build_submission(dev, label_gazetteer(dev, bundle.vocabs))
+official_gaz = official_metric_score(ref_csv, gaz_csv)
+print("kaggle_metric score (proxy ref vs gazetteer):", round(official_gaz, 4))
+""",
+        ),
+        md(
+            "**§7.2.** Число выше совпадает с mean F1 §6.1 (**~0,669**): "
+            "официальная функция и внутренний `per_slot_f1` сходятся на "
+            "JSON-ячейках. Расхождение с LB **~0,31** — из-за vision-эталона "
+            "на test, а не из-за формата CSV. "
+            "**Решение:** сабмиты строим через `build_submission` в порядке "
+            "`test.csv`."
+        ),
         md("## §8. Baseline и сабмит"),
         code(
             "§8.1: baseline-сабмит",
-            """baseline = GazetteerExtractor()
+            """ARTIFACTS_DIR = WORK_DIR / "artifacts"
+ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
+baseline = GazetteerExtractor()
 base_labels = baseline.predict(bundle.test, bundle.vocabs).labels
 base_sub = build_submission(bundle.test, base_labels)
 WRITE_SUBMISSION = True
 if WRITE_SUBMISSION:
-    write_submission(base_sub, WORK_DIR / "submission_baseline.csv")
+    write_submission(base_sub, ARTIFACTS_DIR / "submission_baseline.csv")
 base_sub.head()
 """,
         ),
         md(
-            "**§8.1.** Записан **submission_baseline.csv** на **400** id "
-            "(газетир), схема и словарь проходят `check_submission`. "
-            "**Решение:** запускаем полный конвейер и сравниваем кандидатов."
+            "**§8.1.** Записан `artifacts/submission_baseline.csv` на "
+            "**400** id (**газетир**, не TF-IDF), порядок строк как в "
+            "`test.csv`. `check_submission` проверяет JSON-ячейки и словарь. "
+            "**Решение:** запускаем полный конвейер."
         ),
         md("## §9. Извлекатели и сравнение на dev"),
         code(
@@ -415,14 +436,15 @@ base_sub.head()
 """,
         ),
         md(
-            "**§9.1.** На dev (текстовый эталон): **llm_prompt_2** и **hybrid "
-            "**0,6713**, газетир **0,6690**, llm_prompt_1 **0,6527**, "
-            "llm_prompt_3 **0,6456**, tfidf **0,0410**. Выбран "
-            "**llm_prompt_2** (hybrid на тех же слотах не даёт прироста). "
-            "Holdout F1 **0,7645**, baseline на dev **0,6690**. Прокси не "
-            "видит атрибуты только на фото — итог baseline vs финал проверим "
-            "по **публичному лидерборду**. "
-            "**Решение:** фиксируем промпт 2 и сверяем §9.2."
+            "**§9.1.** На dev (текстовый эталон): **llm_prompt_2** / **hybrid "
+            "**0,6713**, газетир **0,6690**, tfidf **0,0410** — последний "
+            "меряется против прокси и практически не связан с LB **~0,31**. "
+            "На test финальный CSV строится с "
+            "`apply_grounding=False` (Vision-разметка допускает атрибуты с "
+            "фото; поставить `AVO_LLM1_GROUND_TEST=1` для жёсткого текста). "
+            "Оба сабмита оцениваем на **лидерборде** — там public **~0,31** "
+            "при dev **~0,67** из-за прокси, а не из-за рассыпанного CSV. "
+            "**Решение:** промпт **2**, перезапуск на GPU."
         ),
         code(
             "§9.2: сравнение настроек генерации (ТЗ п.21)",
@@ -516,10 +538,12 @@ frame.head()
             "**Выбор:** **llm_prompt_2** (hybrid эквивалентен). Holdout на "
             "текстовом эталоне **0,7645**; прокси на dev почти не отделяет "
             "LLM от газетира.\n\n"
-            "**Ограничения:** эталон и grounding — только title/description; "
-            "скрытый test размечала vision-LLM. **Главная проверка** — "
-            "сравнение **submission_baseline.csv** и **submission.csv** на "
-            "**публичном лидерборде Kaggle** (скриншот ниже после сабмита)."
+            "**Ограничения:** dev/holdout — текстовый прокси; LB — vision-LLM. "
+            "TF-IDF dev **0,04** vs LB **~0,31** подтверждает, что прокси не "
+            "калиброван под платформу. Формат сабмита сверен с "
+            "`kaggle_metric.score` (JSON по `id`). **Главная метрика** — "
+            "лидерборд (скриншот ниже): baseline-газетир и LLM были близки "
+            "(**~0,307** vs **~0,312** public)."
         ),
     ]
 

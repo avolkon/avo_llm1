@@ -36,6 +36,11 @@ CLASSIFIER_MIN_CLASS_EXAMPLES = 20
 CLASSIFIER_TOP_K = 2
 CLASSIFIER_RELATIVE_TO_MAX = 0.5
 
+# Тест: grounding отключаем — эталон Kaggle с vision-LLM допускает атрибуты с фото.
+GROUND_TEST_PREDICTIONS = (
+    os.environ.get("AVO_LLM1_GROUND_TEST", "0") == "1"
+)
+
 SLOTS = (
     "colors",
     "materials",
