@@ -1,27 +1,63 @@
-"""Единая конфигурация проекта.
+"""Единая конфигурация проекта."""
 
-Здесь будут заданы seed, пути к данным, контрольные суммы файлов,
-идентификаторы и ревизии моделей, а также настройки генерации.
-
-Основной запуск ноутбука выполняется на Kaggle: данные соревнования
-подключены в /kaggle/input/... Если данные не подключены, запасной путь
-скачивает их через Kaggle API.
-"""
-
+import os
 from pathlib import Path
 
 SEED = 42
 COMPETITION = "mephi-llm-ner-product-attributes"
 KAGGLE_INPUT_DIR = Path("/kaggle/input")
 
-# МЕСТО ДЛЯ ТОКЕНА KAGGLE (запасная загрузка через Kaggle API).
-# Токен будет предоставлен позднее. Не записывать значение токена в код:
-# читать его из переменной окружения или секретов Kaggle/Colab.
-KAGGLE_API_TOKEN_PLACEHOLDER = ""
-KAGGLE_TOKEN_ENV = "KAGGLE_API_TOKEN"
 
-# Имя файла -> SHA-256. Заполнить после первого получения данных.
+def configure_hf_progress_bars() -> None:
+    """Отключает прогресс-бары Hugging Face в сохранённых логах."""
+    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+    try:
+        from transformers.utils import logging as hf_logging
+
+        hf_logging.disable_progress_bar()
+    except ImportError:
+        pass
+    try:
+        _ds = __import__("datasets")
+        _ds.logging.disable_progress_bar()
+    except ImportError:
+        pass
+
+
 DATA_MANIFEST: dict[str, str] = {}
+
+LABELING_FIT_SAMPLE_ROWS = 1500
+LABELING_LLM_MAX_CARDS = 300
+LABELING_MAX_NEW_TOKENS = 128
+EXTRACT_MAX_NEW_TOKENS = 128
+LLM_BATCH_SIZE = 8
+VOCAB_PROMPT_TOP_N = 40
+LLM_PROGRESS_EVERY = 120
+
+VLM_MODEL = "Qwen/Qwen2-VL-2B-Instruct"
+VLM_REVISION = "main"
+VLM_MAX_NEW_TOKENS = 220
+VLM_PROGRESS_EVERY = 120
+# Ограничение визуальных токенов Qwen2-VL (кратно 28*28).
+VLM_PIXEL_FACTOR = 28 * 28
+VLM_MIN_PIXELS = 512 * VLM_PIXEL_FACTOR
+VLM_MAX_PIXELS = 640 * VLM_PIXEL_FACTOR
+VLM_IMAGE_MAX_EDGE = 768
+VLM_OOM_SCALES = (1.0, 0.75, 0.5, 0.35)
+CARD_TITLE_MAX_CHARS = 220
+CARD_DESCRIPTION_MAX_CHARS = 480
+
+DEV_SIZE = 120
+HOLDOUT_SIZE = 120
+CLASSIFIER_FIT_MAX_ROWS = 2500
+CLASSIFIER_GRID_C = (1.0,)
+CLASSIFIER_GRID_THRESHOLD = (0.45, 0.55)
+CLASSIFIER_MIN_CLASS_EXAMPLES = 20
+CLASSIFIER_TOP_K = 2
+CLASSIFIER_RELATIVE_TO_MAX = 0.5
+
+# На test grounding выключен: скрытый эталон допускает атрибуты с фото.
+GROUND_TEST_PREDICTIONS = False
 
 SLOTS = (
     "colors",

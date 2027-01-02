@@ -6,6 +6,7 @@ matplotlib
 scikit-learn
 torch
 transformers
+pyflakes
 accelerate
 pillow
 requests
