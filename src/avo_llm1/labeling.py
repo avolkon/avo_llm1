@@ -33,7 +33,7 @@ def _card_text(row: pd.Series) -> str:
 
 
 def _empty_labels() -> dict[str, list[str]]:
-    """Служебная функция `_empty_labels`."""
+    """Пустой словарь меток: по каждому слоту список []."""
     return {slot: [] for slot in SLOTS}
 
 
@@ -63,7 +63,7 @@ def label_regex(cards: pd.DataFrame, vocabs: Vocabs) -> Labels:
 
 
 def _word_hits(text: str, token: str) -> bool:
-    """Служебная функция `_word_hits`."""
+    """True, если token встречается в text как отдельное слово."""
     pattern = rf"(?<!\w){re.escape(token)}(?!\w)"
     return re.search(pattern, text, re.I) is not None
 

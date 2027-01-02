@@ -62,7 +62,7 @@ class LocalVLM:
         revision: str = VLM_REVISION,
         device: str | None = None,
     ) -> None:
-        """Служебная функция `__init__`."""
+        """Модель Qwen2-VL, ревизия и целевое CUDA-устройство."""
         self.model_name = model_name
         self.revision = revision
         self.device = device
@@ -73,19 +73,19 @@ class LocalVLM:
         self._smoke_done = False
 
     def unload(self) -> None:
-        """Функция `unload`."""
+        """Выгружает веса VLM и освобождает память GPU."""
         self._model = None
         self._processor = None
         release_cuda_memory()
 
     def _resolve_device(self) -> str:
-        """Служебная функция `_resolve_device`."""
+        """Возвращает устройство VLM (второй GPU при двух картах)."""
         if self.device is not None:
             return self.device
         return pick_vlm_device()
 
     def _ensure_loaded(self) -> None:
-        """Служебная функция `_ensure_loaded`."""
+        """Загружает Qwen2-VL и процессор с лимитами пикселей из конфига."""
         if self._model is not None:
             return
         configure_hf_progress_bars()
@@ -137,7 +137,7 @@ class LocalVLM:
         max_new_tokens: int,
         scales: tuple[float, ...] = VLM_OOM_SCALES,
     ) -> str:
-        """Обёртка _vlm_generate_one."""
+        """Один ответ VLM с повторами при OOM (см. _vlm_generate_one)."""
         return _vlm_generate_one(
             self,
             image,
@@ -152,7 +152,7 @@ class LocalVLM:
         prompt: str,
         max_new_tokens: int,
     ) -> str:
-        """Обёртка _vlm_forward_generate."""
+        """Прямой вызов generate без обработки OOM."""
         return _vlm_forward_generate(self, image, prompt, max_new_tokens)
 
     def label_cards(
@@ -165,7 +165,7 @@ class LocalVLM:
         purpose: str = "vlm",
         prompt_id: str = "default",
     ) -> Labels:
-        """Обёртка _vlm_label_cards."""
+        """Разметка cards VLM; кэш по id, prompt_id и reference_mode."""
         return _vlm_label_cards(
             self,
             cards,
@@ -223,7 +223,7 @@ def _vlm_generate_one(vlm: LocalVLM,
                       max_new_tokens: int,
                       scales: tuple[float, ...] = VLM_OOM_SCALES,
                       ) -> str:
-    """Служебная функция `_vlm_generate_one`."""
+    """Один проход VLM с уменьшением фото и fallback на текст при OOM."""
     vlm._ensure_loaded()
     assert vlm._processor is not None and vlm._model is not None
     last_err: Exception | None = None
@@ -277,7 +277,7 @@ def _vlm_forward_generate(vlm: LocalVLM,
                           prompt: str,
                           max_new_tokens: int,
                           ) -> str:
-    """Служебная функция `_vlm_forward_generate`."""
+    """Собирает chat-шаблон Qwen2-VL и возвращает декодированный ответ."""
     assert vlm._processor is not None and vlm._model is not None
     content: list[dict[str, object]] = []
     if image is not None:
@@ -326,7 +326,7 @@ def _vlm_label_cards(vlm: LocalVLM,
                      purpose: str = "vlm",
                      prompt_id: str = "default",
                      ) -> Labels:
-    """Служебная функция `_vlm_label_cards`."""
+    """Итерирует карточки: prefetch фото, generate, parse JSON по слотам."""
     if not cards.empty:
         vlm.run_smoke_test(cards, vocabs, cache_dir)
     reset_image_fetch_stats()
@@ -382,7 +382,7 @@ def _parse_json_slots(
     vocabs: Vocabs,
     fallback: dict[str, list[str]],
 ) -> dict[str, list[str]]:
-    """Служебная функция `_parse_json_slots`."""
+    """Парсит JSON из ответа VLM; при ошибке — fallback газетира."""
     try:
         start = raw.find("{")
         end = raw.rfind("}")
@@ -405,7 +405,7 @@ def _build_prompt(
     reference_mode: bool,
     has_image: bool,
 ) -> str:
-    """Служебная функция `_build_prompt`."""
+    """Промпт VLM: словарь, title/description и правила пустых слотов."""
     hint = labeling_vocab_hint(vocabs, vocab_ranks, top_n=VOCAB_PROMPT_TOP_N)
     media = (
         "Используй фото, название и описание. Значения только из словаря.\n"
@@ -434,12 +434,11 @@ class StubVLM:
     stats = VLMRuntimeStats()
 
     def unload(self) -> None:
-        """Функция `unload`."""
+        """Заглушка: выгрузки нет."""
         pass
 
     def run_smoke_test(self, cards: pd.DataFrame,
                        vocabs: Vocabs, cache_dir: Path) -> None:
-        """Функция `run smoke test`."""
         del cards, vocabs, cache_dir
 
     def label_cards(
@@ -452,7 +451,7 @@ class StubVLM:
         purpose: str = "vlm",
         prompt_id: str = "default",
     ) -> Labels:
-        """Функция `label cards`."""
+        """Заглушка: те же метки, что у text-only газетира."""
         del reference_mode, purpose, prompt_id, cache_dir
         return label_gazetteer(cards, vocabs)
 

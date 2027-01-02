@@ -466,7 +466,7 @@ print("mean per-slot F1 combined vs VLM-ref:", round(mean_proxy, 4))
         a12.code(
             "§7.2: сверка с kaggle_metric.py (CSV-формат)",
             """ref_csv = build_submission(dev, dev_reference)
-gaz_csv = build_submission(dev, label_gazetteer(dev, bundle.vocabs))
+gaz_csv = build_submission(dev, label_sets_dev["gazetteer"])
 official_gaz = official_metric_score(ref_csv, gaz_csv)
 print(
     "kaggle_metric (proxy ref vs gazetteer):",

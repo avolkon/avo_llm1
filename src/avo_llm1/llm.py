@@ -1,4 +1,4 @@
-"""Обёртка локальной языковой модели."""
+"""Локальная текстовая LLM (Qwen2.5-1.5B) для разметки и извлечения."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ class LocalLLM:
         gen_config: GenerationConfig | None = None,
         device: str | None = None,
     ) -> None:
-        """Служебная функция `__init__`."""
+        """Модель, ревизия, параметры генерации и устройство."""
         self.model_name = model_name
         self.revision = revision
         self.gen_config = gen_config or GenerationConfig()
@@ -51,17 +51,17 @@ class LocalLLM:
         self._pending_ids: list[str] | None = None
 
     def set_card_ids(self, card_ids: list[str]) -> None:
-        """Функция `set card ids`."""
+        """Связывает следующий вызов generate с id карточек (для кэша)."""
         self._pending_ids = card_ids
 
     def unload(self) -> None:
-        """Функция `unload`."""
+        """Выгружает модель из памяти."""
         self._pipeline = None
         self._tokenizer = None
         release_cuda_memory()
 
     def _ensure_loaded(self) -> None:
-        """Служебная функция `_ensure_loaded`."""
+        """Ленивая загрузка pipeline text-generation на GPU или CPU."""
         if self._pipeline is not None:
             return
         configure_hf_progress_bars()
@@ -94,7 +94,7 @@ class LocalLLM:
         purpose: str,
         new_tokens: int,
     ) -> tuple:
-        """Служебная функция `_settings_tuple`."""
+        """Ключ кэша: назначение, лимит токенов и параметры сэмплирования."""
         return (
             purpose,
             new_tokens,
@@ -104,7 +104,7 @@ class LocalLLM:
         )
 
     def _run_batch(self, batch: list[str], new_tokens: int) -> list[str]:
-        """Служебная функция `_run_batch`."""
+        """Генерирует продолжения для списка промптов одним вызовом модели."""
         self._ensure_loaded()
         assert self._pipeline is not None
         gen_kw: dict = {
@@ -208,7 +208,7 @@ class GazetteerLLM:
     """Заглушка LLM для тестов и запуска без GPU: JSON из газетира."""
 
     def __init__(self, vocabs: Vocabs, cards_by_id: dict[str, dict]) -> None:
-        """Служебная функция `__init__`."""
+        """Словарь и таблица карточек для имитации ответов LLM."""
         self.vocabs = vocabs
         self.cards_by_id = cards_by_id
         self._pending_ids: list[str] | None = None
@@ -226,7 +226,7 @@ class GazetteerLLM:
         purpose: str = "extract",
         prompt_id: str = "default",
     ) -> list[str]:
-        """Функция `generate`."""
+        """JSON-метки газетира вместо генерации (для тестов без GPU)."""
         del max_new_tokens
         import pandas as pd
 

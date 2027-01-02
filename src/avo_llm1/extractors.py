@@ -90,7 +90,7 @@ class LLMExtractor(BaseExtractor):
         vocab_ranks: dict[str, list[str]] | None = None,
         few_shot: list[dict] | None = None,
     ) -> None:
-        """Служебная функция `__init__`."""
+        """llm, номер стиля промпта (1–3) и опциональные few-shot."""
         self.llm = llm
         self.prompt_style = prompt_style
         self.vocab_ranks = vocab_ranks
@@ -200,7 +200,7 @@ class TfidfLogRegExtractor(BaseExtractor):
         threshold: float = 0.5,
         max_fit_rows: int = CLASSIFIER_FIT_MAX_ROWS,
     ) -> None:
-        """Служебная функция `__init__`."""
+        """Гиперпараметры OvR-классификатора и лимит строк fit."""
         self.C = C
         self.threshold = threshold
         self.max_fit_rows = max_fit_rows
@@ -318,7 +318,7 @@ class VLMExtractor(BaseExtractor):
 
     def __init__(self, vlm, image_cache: Path, *,
                  reference_mode: bool = False) -> None:
-        """Служебная функция `__init__`."""
+        """Обёртка над LocalVLM и каталог кэша изображений."""
         self.vlm = vlm
         self.image_cache = image_cache
         self.reference_mode = reference_mode
@@ -354,7 +354,7 @@ class HybridExtractor(BaseExtractor):
         per_slot: dict[str, BaseExtractor],
         fitted: dict[str, BaseExtractor] | None = None,
     ) -> None:
-        """Служебная функция `__init__`."""
+        """per_slot — лучший извлекатель для каждого слота после dev."""
         self.per_slot = per_slot
         self.fitted = fitted or {}
 

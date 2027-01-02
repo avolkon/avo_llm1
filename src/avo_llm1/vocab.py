@@ -19,7 +19,7 @@ class NormalizationLog:
 
 
 def _normalize_text(value: str) -> str:
-    """Служебная функция `_normalize_text`."""
+    """Нижний регистр, ё→е и схлопывание пробелов для сравнения со словарём."""
     text = value.strip().lower().replace("ё", "е")
     text = re.sub(r"\s+", " ", text)
     return text

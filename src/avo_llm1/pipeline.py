@@ -116,7 +116,7 @@ def _evaluate_extractor(
     reference: Labels,
     vocabs: dict,
 ) -> tuple[float, float]:
-    """Служебная функция `_evaluate_extractor`."""
+    """Считает mean proxy F1 и время predict извлекателя на cards."""
     result = extractor.predict(cards, vocabs)
     _, mean_f1 = per_slot_f1(reference, result.labels)
     return mean_f1, result.elapsed_sec
@@ -137,7 +137,7 @@ def _tune_classifier(
     reference: Labels,
     vocabs: dict,
 ) -> tuple[TfidfLogRegExtractor, list[dict]]:
-    """Служебная функция `_tune_classifier`."""
+    """Перебирает C и порог OVr-классификатора; возвращает лучший по dev F1."""
     llm_ids = set(fit_labels)
     train_frame = fit_cards[fit_cards["id"].astype(str).isin(llm_ids)]
     log: list[dict] = []
