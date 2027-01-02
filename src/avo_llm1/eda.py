@@ -19,24 +19,25 @@ def describe_cards(train: pd.DataFrame, test: pd.DataFrame) -> pd.DataFrame:
         desc = frame["description"].astype(str).str.strip()
         rows.append(
             {
-                "split": name,
-                "rows": len(frame),
-                "id_unique": frame["id"].nunique(),
-                "title_empty": int(
+                "выборка": name,
+                "строк": len(frame),
+                "уникальных_id": frame["id"].nunique(),
+                "пустых_title": int(
                     (frame["title"].astype(str).str.strip() == "").sum()
                 ),
-                "description_empty": int((desc == "").sum()),
-                "description_empty_share": round(
+                "пустых_description": int((desc == "").sum()),
+                "доля_пустого_description": round(
                     (desc == "").mean(), 4
                 ),
-                "photo_empty": int(
+                "пустых_photo_url": int(
                     (frame["photo_url"].astype(str).str.strip() == "").sum()
                 ),
-                "title_len_mean": frame["title"].astype(str).str.len().mean(),
-                "description_len_mean": frame["description"]
-                .astype(str)
-                .str.len()
-                .mean(),
+                "средняя_длина_title": round(
+                    frame["title"].astype(str).str.len().mean(), 1
+                ),
+                "средняя_длина_description": round(
+                    frame["description"].astype(str).str.len().mean(), 1
+                ),
             }
         )
     return pd.DataFrame(rows)
@@ -91,9 +92,9 @@ def slot_mention_coverage(train: pd.DataFrame, vocabs: Vocabs) -> pd.DataFrame:
             hit |= text_series.str.contains(pattern, regex=True)
         rows.append(
             {
-                "slot": slot,
-                "cards_with_mention": int(hit.sum()),
-                "share": round(hit.mean(), 4) if n else 0.0,
+                "слот": slot,
+                "карточек_с_упоминанием": int(hit.sum()),
+                "доля": round(hit.mean(), 4) if n else 0.0,
             }
         )
     return pd.DataFrame(rows)
@@ -106,7 +107,7 @@ def plot_slot_mention_coverage(
     """Столбчатая диаграмма покрытия слотов упоминаниями в тексте."""
     frame = slot_mention_coverage(train, vocabs)
     fig, ax = plt.subplots(figsize=(10, 4))
-    ax.bar(frame["slot"], frame["share"])
+    ax.bar(frame["слот"], frame["доля"])
     ax.set_ylabel("доля карточек")
     ax.set_title("Упоминания словаря в тексте train (не разметка)")
     plt.xticks(rotation=45, ha="right")

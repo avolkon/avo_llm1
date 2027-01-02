@@ -13,13 +13,15 @@ from pathlib import Path
 
 import pandas as pd
 
+
 from avo_llm1.config import (
     COMPETITION,
     DATA_MANIFEST,
     KAGGLE_INPUT_DIR,
-    KAGGLE_TOKEN_ENV,
     SEED,
 )
+
+KAGGLE_API_TOKEN_ENV = "KAGGLE_API_TOKEN"
 
 
 REQUIRED_FILES = (
@@ -31,8 +33,6 @@ REQUIRED_FILES = (
 
 TRAIN_ROWS = 12_000
 TEST_ROWS = 400
-
-LAST_KAGGLE_DATA_DISCOVERY: dict[str, object] = {}
 
 
 @dataclass(frozen=True)
@@ -94,8 +94,6 @@ def _dedupe_paths_by_realpath(paths: list[Path]) -> list[Path]:
 
 def _find_kaggle_data_dir() -> Path | None:
     """Ищет данные под Kaggle input; дубликаты (симлинки) — не ошибка."""
-    global LAST_KAGGLE_DATA_DISCOVERY
-
     candidates: list[Path] = [
         KAGGLE_INPUT_DIR / COMPETITION,
         KAGGLE_INPUT_DIR / "competitions" / COMPETITION,
@@ -108,39 +106,29 @@ def _find_kaggle_data_dir() -> Path | None:
     matched = [p for p in candidates if _directory_has_required_files(p)]
     raw_paths = [str(p) for p in matched]
     if not matched:
-        LAST_KAGGLE_DATA_DISCOVERY = {
-            "candidates_raw": raw_paths,
-            "candidates_unique": [],
-            "chosen": None,
-        }
-        print("kaggle_data_candidates_raw:", raw_paths)
-        print("kaggle_data_candidates_unique:", [])
-        print("kaggle_data_chosen:", None)
+        print("кандидаты_kaggle_input:", raw_paths)
+        print("уникальные_кандидаты:", [])
+        print("выбранный_каталог:", None)
         return None
 
     unique = _dedupe_paths_by_realpath(matched)
     unique.sort(key=_kaggle_candidate_rank)
     unique_paths = [str(p) for p in unique]
     chosen = unique[0]
-    LAST_KAGGLE_DATA_DISCOVERY = {
-        "candidates_raw": raw_paths,
-        "candidates_unique": unique_paths,
-        "chosen": str(chosen),
-    }
-    print("kaggle_data_candidates_raw:", raw_paths)
-    print("kaggle_data_candidates_unique:", unique_paths)
-    print("kaggle_data_chosen:", str(chosen))
+    print("кандидаты_kaggle_input:", raw_paths)
+    print("уникальные_кандидаты:", unique_paths)
+    print("выбранный_каталог:", str(chosen))
     return chosen
 
 
-def _download_via_kaggle_api(target: Path) -> None:
-    """Скачивает данные через Kaggle API."""
-    token = os.environ.get(KAGGLE_TOKEN_ENV, "").strip()
+def download_competition_via_kaggle_api(target: Path) -> None:
+    """Запасная загрузка соревнования через Kaggle API в каталог target."""
+    token = os.environ.get(KAGGLE_API_TOKEN_ENV, "").strip()
     if not token:
         raise RuntimeError(
-            f"данные не подключены и нет токена в {KAGGLE_TOKEN_ENV}. "
-            "Задайте секрет Kaggle или подключите соревнование "
-            "в /kaggle/input."
+            "данные не подключены в /kaggle/input и переменная "
+            f"{KAGGLE_API_TOKEN_ENV} не задана. Подключите датасет или "
+            "укажите токен в секретах."
         )
 
     target.mkdir(parents=True, exist_ok=True)
@@ -156,7 +144,7 @@ def _download_via_kaggle_api(target: Path) -> None:
         str(target),
     ]
     env = os.environ.copy()
-    env[KAGGLE_TOKEN_ENV] = token
+    env[KAGGLE_API_TOKEN_ENV] = token
     subprocess.run(cmd, check=True, env=env)
 
     for archive in target.glob("*.zip"):
@@ -188,13 +176,14 @@ def resolve_data_dir(
         return local, "local_data"
 
     if allow_download:
-        _download_via_kaggle_api(local)
+        download_competition_via_kaggle_api(local)
         if all((local / f).is_file() for f in REQUIRED_FILES):
             return local, "kaggle_api"
 
     raise RuntimeError(
-        "не найдены данные соревнования: подключите /kaggle/input "
-        f"или положите файлы в data/, либо задайте {KAGGLE_TOKEN_ENV}."
+        "не найдены данные соревнования: подключите соревнование в "
+        "/kaggle/input или задайте токен Kaggle API (см. загрузку "
+        "через API в модуле данных)."
     )
 
 

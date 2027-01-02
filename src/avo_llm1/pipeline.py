@@ -13,9 +13,7 @@ from avo_llm1.config import (
     CLASSIFIER_GRID_C,
     CLASSIFIER_GRID_THRESHOLD,
     DEV_SIZE,
-    DEV_SIZE_FAST,
     HOLDOUT_SIZE,
-    HOLDOUT_SIZE_FAST,
     LABELING_FIT_SAMPLE_ROWS,
     EXTRACT_MAX_NEW_TOKENS,
     GROUND_TEST_PREDICTIONS,
@@ -124,8 +122,7 @@ def _evaluate_extractor(
     return mean_f1, result.elapsed_sec
 
 
-def _llm_fit_labels(fit: pd.DataFrame,
-                    label_sets: dict[str, Labels]) -> Labels:
+def _llm_fit_labels(label_sets: dict[str, Labels]) -> Labels:
     """Разметка fit для обучения классификатора — только LLM-часть."""
     llm_part = label_sets.get("llm", {})
     if not llm_part:
@@ -273,7 +270,6 @@ def _pipeline_load_context(
     shared_llm,
     fit_sample_rows: int,
     dev_reference: Labels | None,
-    fast_mode: bool,
     use_vlm: bool,
     shared_vlm,
 ) -> _RunContext:
@@ -319,15 +315,15 @@ def _pipeline_load_context(
             )
     else:
         timings["labeling"] = 0.0
-        print("stage labeling: reused (0.0s)", flush=True)
+        print("этап разметка: повторно (0.0 с)", flush=True)
         if labeling_stats is None:
             labeling_stats = []
-    clf_fit_labels = _llm_fit_labels(fit, label_sets)
+    clf_fit_labels = _llm_fit_labels(label_sets)
     few_shot = _few_shot_examples(fit, clf_fit_labels)
     vlm = shared_vlm
     if use_vlm and vlm is None:
         vlm = make_vlm(
-            use_gpu=use_llm and not fast_mode,
+            use_gpu=use_llm,
             vocabs=bundle.vocabs,
             cards_by_id=cards_by_id,
         )
@@ -376,7 +372,7 @@ def _pipeline_build_dev_reference(
     with stage_timer("dev_reference", timings):
         if dev_reference is not None:
             proxy_dev_ref = dev_reference
-            print("stage dev_reference: reused", flush=True)
+            print("этап dev_reference: повторно", flush=True)
         elif use_vlm and vlm is not None:
             if isinstance(llm, LocalLLM) and (
                 cuda_count() < 2 or pick_llm_device() == pick_vlm_device()
@@ -438,16 +434,21 @@ def _pipeline_llm_prompt_dev(
                 f"llm_prompt_{k}": v for k, v in style_scores.items()
             }
             if isinstance(llm, LocalLLM):
-                with stage_timer("generation_compare", timings):
-                    generation_compare_log = _compare_generation_settings(
-                        llm,
-                        dev,
-                        ctx.proxy_dev_ref,
-                        ctx.vocab_ranks,
-                        ctx.vocabs,
-                        llm_prompt_winner,
-                        few_shot=ctx.few_shot,
-                    )
+                t0 = time.perf_counter()
+                generation_compare_log = _compare_generation_settings(
+                    llm,
+                    dev,
+                    ctx.proxy_dev_ref,
+                    ctx.vocab_ranks,
+                    ctx.vocabs,
+                    llm_prompt_winner,
+                    few_shot=ctx.few_shot,
+                )
+                print(
+                    f"generation_compare: "
+                    f"{time.perf_counter() - t0:.1f}s",
+                    flush=True,
+                )
         else:
             llm_winner = LLMExtractor(llm, 1, vocab_ranks=ctx.vocab_ranks)
             dev_scores_llm = {}
@@ -626,7 +627,6 @@ def _pipeline_holdout_and_submit(
             holdout_ref,
             holdout_pred,
             max_examples_per_slot=2,
-            max_examples_total=15,
             vocabs=ctx.vocabs,
         )
     baseline = GazetteerExtractor()
@@ -638,7 +638,7 @@ def _pipeline_holdout_and_submit(
             apply_grounding=GROUND_TEST_PREDICTIONS,
         ).labels
         print(
-            "test_submissions apply_grounding=",
+            "test_submissions grounding=",
             GROUND_TEST_PREDICTIONS,
             flush=True,
         )
@@ -679,16 +679,15 @@ def run(
     fit_sample_rows: int = LABELING_FIT_SAMPLE_ROWS,
     dev_reference: Labels | None = None,
     holdout_reference: Labels | None = None,
-    fast_mode: bool = False,
     use_vlm: bool = True,
     shared_vlm=None,
 ) -> PipelineResult:
     """Выполняет конвейер и сохраняет сабмиты."""
     output_dir.mkdir(parents=True, exist_ok=True)
     if dev_size is None:
-        dev_size = DEV_SIZE_FAST if fast_mode else DEV_SIZE
+        dev_size = DEV_SIZE
     if holdout_size is None:
-        holdout_size = HOLDOUT_SIZE_FAST if fast_mode else HOLDOUT_SIZE
+        holdout_size = HOLDOUT_SIZE
     ctx = _pipeline_load_context(
         data_dir,
         output_dir,
@@ -701,7 +700,6 @@ def run(
         shared_llm,
         fit_sample_rows,
         dev_reference,
-        fast_mode,
         use_vlm,
         shared_vlm,
     )

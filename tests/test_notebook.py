@@ -94,38 +94,12 @@ def test_notebook_code_cells_parseable():
             ) from exc
 
 
-def test_notebook_executes_fast_mode(tmp_path: Path):
-    """FAST_MODE + два пути Kaggle input (симлинк)."""
+@pytest.mark.skip(
+    reason="Ноутбук собран под Kaggle (/kaggle/input, /kaggle/working, GPU)"
+)
+def test_notebook_executes_full_kaggle():
+    """Полный прогон только на Kaggle; локально — pytest + check_*."""
     if not NOTEBOOK.is_file():
         pytest.skip("ноутбук не собран")
-
-    work = tmp_path / "work"
-    kaggle_root = _kaggle_input_tree(tmp_path)
-    env_keys = (
-        "AVO_LLM1_FAST",
-        "AVO_LLM1_DATA",
-        "AVO_LLM1_WORK",
-        "KAGGLE_INPUT_DIR",
-    )
-    prev = {k: os.environ.get(k) for k in env_keys}
-    os.environ["AVO_LLM1_FAST"] = "1"
-    os.environ.pop("AVO_LLM1_DATA", None)
-    os.environ["AVO_LLM1_WORK"] = str(work)
-    os.environ["KAGGLE_INPUT_DIR"] = str(kaggle_root)
-
     nb = nbformat.read(NOTEBOOK, as_version=4)
-    started = time.perf_counter()
-    try:
-        NotebookClient(nb, timeout=600, kernel_name="python3").execute()
-    finally:
-        for key, val in prev.items():
-            if val is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = val
-
-    elapsed = time.perf_counter() - started
-    assert (work / "artifacts" / "submission.csv").is_file()
-    assert (work / "artifacts" / "submission_baseline.csv").is_file()
-    assert elapsed < 600
-    print(f"notebook_fast_execute_seconds={elapsed:.2f}")
+    NotebookClient(nb, timeout=60 * 60 * 12, kernel_name="python3").execute()

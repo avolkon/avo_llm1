@@ -72,7 +72,10 @@ def test_kaggle_input_skips_api(monkeypatch, tmp_path):
     def fail_api(*_args, **_kwargs):
         raise AssertionError("kaggle api must not be called")
 
-    monkeypatch.setattr("avo_llm1.data._download_via_kaggle_api", fail_api)
+    monkeypatch.setattr(
+        "avo_llm1.data.download_competition_via_kaggle_api",
+        fail_api,
+    )
     bundle = load_data(
         data_dir=path,
         allow_download=False,
@@ -90,13 +93,9 @@ def test_kaggle_duplicate_paths_symlink(monkeypatch, tmp_path, capsys):
     assert chosen is not None
     assert chosen.is_dir()
 
-    discovery = data_mod.LAST_KAGGLE_DATA_DISCOVERY
-    assert len(discovery["candidates_raw"]) >= 2
-    assert len(discovery["candidates_unique"]) == 1
-    assert discovery["chosen"] == str(chosen)
-
     out = capsys.readouterr().out
-    assert "kaggle_data_chosen:" in out
+    assert "выбранный_каталог:" in out
+    assert str(chosen) in out
 
     path, source = resolve_data_dir(data_dir=None, allow_download=False)
     assert source == "kaggle_input"

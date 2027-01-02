@@ -125,7 +125,6 @@ def _normalize_token(token: str) -> str:
 
 
 def ground_card_slots(
-    card_id: str,
     slots: dict[str, list[str]],
     row: pd.Series,
     vocabs: Vocabs,
@@ -158,6 +157,6 @@ def ground_labels(
             )
             continue
         out[card_id] = ground_card_slots(
-            card_id, slots, index.loc[card_id], vocabs
+            slots, index.loc[card_id], vocabs
         )
     return out

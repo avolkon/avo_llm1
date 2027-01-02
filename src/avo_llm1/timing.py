@@ -14,4 +14,4 @@ def stage_timer(name: str, timings: dict[str, float]) -> Iterator[None]:
     yield
     elapsed = time.perf_counter() - started
     timings[name] = elapsed
-    print(f"stage {name}: {elapsed:.1f}s", flush=True)
+    print(f"этап {name}: {elapsed:.1f} с", flush=True)

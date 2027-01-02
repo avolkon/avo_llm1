@@ -7,9 +7,12 @@ import time
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pandas as pd
 import requests
+
+from avo_llm1.reporting import format_cards
 from PIL import Image
 
 IMAGE_DOWNLOAD_TIMEOUT = 12
@@ -57,11 +60,6 @@ def reset_image_fetch_stats() -> ImagePrefetchStats:
     """Сбрасывает счётчики перед новой ячейкой с загрузкой фото."""
     global _CURRENT_STATS
     _CURRENT_STATS = ImagePrefetchStats()
-    return _CURRENT_STATS
-
-
-def current_image_fetch_stats() -> ImagePrefetchStats | None:
-    """Текущая сводка (после prefetch)."""
     return _CURRENT_STATS
 
 
@@ -117,11 +115,15 @@ def print_image_fetch_summary(
     if vlm_text_only_note:
         print(
             f"{label}: без фото, только по тексту: "
-            f"{stats.text_only_cards} карточек",
+            f"{format_cards(stats.text_only_cards)}",
             flush=True,
         )
     for url, kind in stats.example_failures:
-        print(f"{label}: пример сбоя ({kind}): {url}", flush=True)
+        try:
+            host = urlparse(url).netloc or url[:60]
+        except ValueError:
+            host = url[:60]
+        print(f"{label}: пример сбоя ({kind}): {host}", flush=True)
 
 
 def photo_url_nonempty(value: object) -> bool:

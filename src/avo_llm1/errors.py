@@ -29,7 +29,6 @@ def analyze_errors(
     reference: Labels,
     prediction: Labels,
     max_examples_per_slot: int = 2,
-    max_examples_total: int = 15,
     vocabs: Vocabs | None = None,
 ) -> dict[str, dict]:
     """Возвращает метрики и примеры ошибок по каждому из 11 слотов."""
@@ -37,7 +36,6 @@ def analyze_errors(
     card_index = cards.set_index(cards["id"].astype(str))
 
     report: dict[str, dict] = {}
-    shown_total = 0
     for scores in slot_scores:
         slot = scores.slot
         examples: list[ErrorExample] = []
@@ -50,8 +48,6 @@ def analyze_errors(
             continue
 
         for card_id in sorted(reference.keys()):
-            if shown_total >= max_examples_total:
-                break
             if len(examples) >= max_examples_per_slot:
                 break
             ref_set = set(reference.get(card_id, {}).get(slot, []))
@@ -75,7 +71,6 @@ def analyze_errors(
             examples.append(
                 ErrorExample(card_id, title, missed, extra, reason)
             )
-            shown_total += 1
 
         report[slot] = {"metrics": scores, "examples": examples, "note": ""}
     return report
@@ -132,9 +127,14 @@ def _guess_reason(
 
 
 def slot_metrics_dataframe(error_report: dict[str, dict]) -> pd.DataFrame:
-    """Таблица F1 по всем слотам для отчёта."""
+    """Таблица F1 по всем слотам для отчёта (порядок SLOTS)."""
+    from avo_llm1.config import SLOTS
+
     rows = []
-    for slot, payload in error_report.items():
+    for slot in SLOTS:
+        if slot not in error_report:
+            continue
+        payload = error_report[slot]
         m = payload["metrics"]
         if hasattr(m, "__dict__"):
             d = m.__dict__
@@ -142,14 +142,14 @@ def slot_metrics_dataframe(error_report: dict[str, dict]) -> pd.DataFrame:
             d = m
         rows.append(
             {
-                "slot": slot,
-                "f1": d.get("f1", 0.0),
-                "precision": d.get("precision", 0.0),
-                "recall": d.get("recall", 0.0),
+                "слот": slot,
+                "f1": round(d.get("f1", 0.0), 4),
+                "precision": round(d.get("precision", 0.0), 4),
+                "recall": round(d.get("recall", 0.0), 4),
                 "tp": d.get("tp", 0),
                 "fp": d.get("fp", 0),
                 "fn": d.get("fn", 0),
                 "support": d.get("support", 0),
             }
         )
-    return pd.DataFrame(rows).sort_values("slot")
+    return pd.DataFrame(rows)

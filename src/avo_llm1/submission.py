@@ -117,11 +117,3 @@ def print_submission_check_report(
     )
 
 
-def score_against_reference_csv(
-    reference_csv: Path,
-    submission_csv: Path,
-) -> float:
-    """Официальная метрика на двух CSV в формате сабмита."""
-    ref = pd.read_csv(reference_csv, dtype={"id": str})
-    sub = pd.read_csv(submission_csv, dtype={"id": str})
-    return official_metric_score(ref, sub)

@@ -137,12 +137,3 @@ def official_metric_score(
     return float(score(solution, submission, row_id_column_name="id"))
 
 
-def slot_fill_rates(
-        labels: Labels, slots: Iterable[str] = SLOTS) -> dict[str, float]:
-    """Доля карточек с хотя бы одним значением в слоте."""
-    n = len(labels) or 1
-    rates: dict[str, float] = {}
-    for slot in slots:
-        filled = sum(1 for cid in labels if labels[cid].get(slot))
-        rates[slot] = filled / n
-    return rates

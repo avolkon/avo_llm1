@@ -17,7 +17,9 @@ HIGH_PRECISION_RULE_SLOTS = ("size", "length", "heel")
 
 REFERENCE_VLM_NOTE = (
     "Эталон: VLM по photo_url (при сбое фото — только текст), значения из "
-    "vocabs.json. Прокси скрытой разметки test (vision-LLM организаторов)."
+    "vocabs.json. Прокси скрытой разметки test. Эталон dev/holdout строит "
+    "та же Qwen2-VL-2B-Instruct, что и извлекатель vlm_photo_text "
+    "(другой prompt_id и reference_mode) — его dev/holdout F1 завышены."
 )
 
 REFERENCE_TEXT_NOTE = (
@@ -37,9 +39,7 @@ def print_reference_info(kind: str) -> None:
         print(f"reference_kind={kind}", flush=True)
 
 
-# Совместимость с конвейером
 REFERENCE_LIMITATION = REFERENCE_VLM_NOTE
-TEXT_REFERENCE_LIMITATION = REFERENCE_TEXT_NOTE
 
 
 def build_vlm_proxy_reference(

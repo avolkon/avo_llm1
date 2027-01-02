@@ -31,7 +31,12 @@ from avo_llm1.devices import (
     pick_vlm_device,
     release_cuda_memory,
 )
-from avo_llm1.images import load_rgb_image, prefetch_images, resize_for_vlm
+from avo_llm1.images import (
+    load_rgb_image,
+    prefetch_images,
+    reset_image_fetch_stats,
+    resize_for_vlm,
+)
 from avo_llm1.labeling import label_gazetteer
 from avo_llm1.prompts import labeling_vocab_hint, vocab_ranks_from_train
 from avo_llm1.vocab import Vocabs, normalize_prediction
@@ -324,6 +329,7 @@ def _vlm_label_cards(vlm: LocalVLM,
     """Служебная функция `_vlm_label_cards`."""
     if not cards.empty:
         vlm.run_smoke_test(cards, vocabs, cache_dir)
+    reset_image_fetch_stats()
     ranks = vocab_ranks_from_train(cards, vocabs)
     paths = prefetch_images(cards, cache_dir)
     fallback_all = label_gazetteer(cards, vocabs)
