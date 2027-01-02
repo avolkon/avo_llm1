@@ -92,6 +92,11 @@ def _drop_class(body: str, class_name: str) -> str:
     return re.sub(pattern, "", body, flags=re.MULTILINE | re.DOTALL).strip()
 
 
+def _drop_function(body: str, func_name: str) -> str:
+    pattern = rf"^def {func_name}\b.*?(?=^def |\Z)"
+    return re.sub(pattern, "", body, flags=re.MULTILINE | re.DOTALL).strip()
+
+
 def notebook_filter(name: str, body: str) -> str:
     """Убирает из инлайна заглушки, не нужные на Kaggle."""
     if name == "llm.py":
@@ -127,6 +132,9 @@ def notebook_filter(name: str, body: str) -> str:
             "GazetteerLLM, GenerationConfig, LocalLLM",
             "GenerationConfig, LocalLLM",
         )
+    if name == "evaluation.py":
+        for fn in ("labels_to_submission_frame", "kaggle_style_score"):
+            body = _drop_function(body, fn)
     body = re.sub(r"^# --- .+ ---\n", "", body, flags=re.MULTILINE)
     return body.strip()
 
